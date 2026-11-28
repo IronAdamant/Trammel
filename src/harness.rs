@@ -618,9 +618,10 @@ mod tests {
     #[test]
     fn no_process_outlives_a_run_that_ends_times_out_or_is_cancelled() {
         let dir = scratch("tree");
-        // Times out: the sleeper the command started is stopped too.
+        // Times out: the sleeper the command started is stopped too. The
+        // limit leaves a cold PowerShell on a CI runner time to start it.
         let pid = dir.join("timeout.pid");
-        let verdict = verify(&VerifyRequest::new(dir.clone(), spawner(&pid, true), Duration::from_secs(4)));
+        let verdict = verify(&VerifyRequest::new(dir.clone(), spawner(&pid, true), Duration::from_secs(if cfg!(windows) { 25 } else { 4 })));
         assert_eq!(crate::canon::get(&verdict, "timed_out").and_then(crate::canon::as_bool), Some(true), "{}", crate::canon::stable(&verdict));
         assert!(gone_soon(&pid), "the timed-out command's child is still running");
         // Cancelled.
@@ -629,7 +630,7 @@ mod tests {
         let request = VerifyRequest { cancel: Some(Arc::clone(&flag)), ..VerifyRequest::new(dir.clone(), spawner(&pid, true), Duration::from_secs(60)) };
         let file = pid.clone();
         let setter = std::thread::spawn(move || {
-            let until = Instant::now() + Duration::from_secs(20);
+            let until = Instant::now() + Duration::from_secs(50);
             while !file.is_file() && Instant::now() < until { std::thread::sleep(Duration::from_millis(50)); }
             std::thread::sleep(Duration::from_millis(300));
             flag.store(true, Ordering::Relaxed);
