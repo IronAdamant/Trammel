@@ -18,7 +18,7 @@ Failure:
 
 Exit codes: `0` success, `1` failure, `2` usage. MCP puts the same object in `structuredContent` and sets `isError` to true on failure. A tool whose result is a list sends `{"items": [...]}` over MCP, because `structuredContent` must be an object.
 
-`schema_version` is `4.0.0`. The Rust MCP surface is 35 tools: `verify_plan`, `add_note`, `job_status` and `cancel_job` are included, and `record_step` / `create_plan` are not. Breaking changes wait for 5.0. `trammel.plan` exports keep `format_version` 1. The npm package is `@iron_adamant/trammel` (`npm i -g @iron_adamant/trammel`, `npx -y @iron_adamant/trammel mcp`). The installed commands stay `trammel` and `trammel-mcp`. The registry name is `io.github.IronAdamant/trammel` (`server.json`).
+`schema_version` is `4.0.0`. The Rust MCP surface is 36 tools: `verify_plan`, `add_note`, `job_status`, `cancel_job` and `find_receipt` are included, and `record_step` / `create_plan` are not. Breaking changes wait for 5.0. `trammel.plan` exports keep `format_version` 1. The npm package is `@iron_adamant/trammel` (`npm i -g @iron_adamant/trammel`, `npx -y @iron_adamant/trammel mcp`). The installed commands stay `trammel` and `trammel-mcp`. The registry name is `io.github.IronAdamant/trammel` (`server.json`).
 
 The old Python version lives on the `python-legacy` branch.
 
@@ -34,12 +34,18 @@ Since 4.5.0 a `verify_step` result that ran the tests also has:
 - `failed_tests` on a failure the output shows: up to 8 `{name, excerpt}`, each excerpt at most 400 characters; `failed_tests_more` for the rest.
 - `recorded: {plan_id, step_id}` when the call passed both (or `record_error`). The step then has `verification`: `passed`, `command`, `source`, `commit` and `ref` for a commit, `at` (Unix seconds), `elapsed_s`, and `excerpt` (at most 300 characters) for a failure. `get_plan`, `resume` and `export_plan` show it. `resume` adds `next_step` (the first step with no passing verification that is not passed or skipped, or null) and `next`.
 
-After 4.5.1:
+Since 4.6.0:
 
 - `start_plan` steps carry their `id` (the `step_id` other tools take). With `summary_only` the reply has `steps: [{id, step_index, file, action?, description}]`. `next` names the first step.
 - A step for a file that does not exist yet has `role: "create"` and `action: "create"`; `analysis_meta.new_files` lists them, and `plan_source` is `named_files`.
 - `recorded` is `{plan_id, step_id, status}`. A pass sets a pending, running or failed step to `passed`; a failure sets a passed step to `failed`; `skipped` and `completed` stay. The plan's `current_step` follows the first step not done, and a `pending` plan becomes `running`.
-- `cached: {at, note}` on a `verify_step` reply that was not run again (see SYSTEM_PROMPT.md, "Cached passes"); the step's `verification` then has `cached: true`. `rerun: true` always runs.
-- `complete_plan` takes `verify`, `note`, `test_cmd`, `ref` (and `timeout_s`, `language`, `full_output`, `rerun` as verify_step). The reply adds `completed: true`, `verify` (`success`, `source`, `commit`, `ref`, `elapsed_s`, `cached`, `left_behind`) and `note_id`. A failed verify returns `{plan_id, completed: false, verify: <the verify_step reply>, hint}` and changes nothing.
+- Every `verify_step` reply has `status` (`completed` for a pass, `failed`, `cancelled`, or `running` with `job_id` when it returned early) and `summary` (one line starting `PASS`, `FAIL` or `CANCELLED`, naming the command and the tree, and for a failure the first failed test and its message or the next call).
+- A run that started its test command keeps a receipt: the reply has `receipt: {id, plan_id, tree, at}` and `evidence` (`trammel:.trammel/store#plan-<p>/step-<s>`, the logical path also when `TRAMMEL_DB_PATH` moves the store). The receipt is a step of the plan with `kind: "receipts"`: `role: "receipt"`, `status` passed or failed, `receipt: {key, tree, label, command, env, env_vars, head, dirty, summary, failed_tests?, timed_out?}` and `verification` as on any step (with `commit` only when the tree tested is exactly that commit).
+- `stored: {at, ran, note}` on a reply answered from a receipt (same tree, command and environment; not after a timeout). The step's `verification` then has `stored: true` and the receipt's `at`. `rerun: true` always runs.
+- `find_receipt(ref?, test_cmd?, receipt_id?, limit?)` returns `{found, summary, receipts: [{receipt_id, passed, command, tree, ran, same_environment, evidence, commit?, elapsed_s?, excerpt?, timed_out?}], next?}`, newest first. It is marked `readOnlyHint`.
+- `verify_step` takes `waitSeconds` (`background: true` is `waitSeconds: 0`); `job_status` takes `waitSeconds` (default: until the job ends; `wait_s` is still read). A job answer has `job_id`, `status`, `summary`, and when it ended `elapsed_s` and `result`.
+- `decompose` and `start_plan` steps have `read: {bytes, tokens, with_deps_tokens}`; `analysis_meta.read_tokens` counts every planned file once.
+- `export_plan` and `validate_recipes` are no longer marked `readOnlyHint` (one writes a file, the other deletes recipes).
+- `complete_plan` takes `verify`, `note`, `test_cmd`, `ref` (and `timeout_s`, `language`, `full_output`, `rerun` as verify_step). The reply adds `completed: true`, `verify` (`success`, `source`, `commit`, `ref`, `elapsed_s`, `status`, `summary`, `stored`, `receipt`, `evidence`, `left_behind`) and `note_id`. A failed verify returns `{plan_id, completed: false, verify: <the verify_step reply>, hint}` and changes nothing.
 
 Argument schemas are served by `tools/list` (`src/catalogue.rs`). The result envelope files live in `schemas/`.

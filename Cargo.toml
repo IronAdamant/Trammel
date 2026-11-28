@@ -1,6 +1,6 @@
 [package]
 name = "trammel"
-version = "4.5.1"
+version = "4.6.0"
 edition = "2021"
 license = "MIT"
 description = "Dependency-aware planning, verification, and recipe memory for coding agents. std-only."

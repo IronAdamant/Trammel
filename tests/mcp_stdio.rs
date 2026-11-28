@@ -284,6 +284,8 @@ fn default_output_matches_the_recorded_golden() {
         let out = child.wait_with_output().unwrap();
         let got = String::from_utf8(out.stdout).unwrap().replace(&current, "\"name\":\"trammel\",\"version\":\"<VERSION>\"");
         let golden_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("tests/goldens/mcp_default_{surface}.jsonl"));
+        // TRAMMEL_UPDATE_GOLDEN=1 rewrites the goldens after a deliberate change.
+        if std::env::var_os("TRAMMEL_UPDATE_GOLDEN").is_some() && dir == &bare { std::fs::write(&golden_path, &got).unwrap(); }
         let want = std::fs::read_to_string(&golden_path).unwrap().replace("\r\n", "\n");
         assert!(got == want, "{surface}: default MCP output differs from {}", golden_path.display());
     }

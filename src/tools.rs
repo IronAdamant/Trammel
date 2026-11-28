@@ -260,7 +260,8 @@ fn plan_tool(name: &str, args: &Value, root: &Path, store: Option<&mut Store>) -
     let strategy = if persist && summary_only { planner::summary(&full) } else { full.clone() };
     // The reply is compact unless the caller asks for everything; the saved
     // plan always keeps the full strategy.
-    let strategy = if summary_only || wants_full(args) { strategy } else { compact_strategy(&strategy) };
+    let mut strategy = if summary_only || wants_full(args) { strategy } else { compact_strategy(&strategy) };
+    add_read_cost(&mut strategy, &request.root);
     if name == "decompose" { return Ok(strategy); }
     if !persist {
         return Ok(crate::canon::obj(vec![("strategy", strategy), ("plan_id", Value::Null), ("persisted", Value::Bool(false)), ("workflow", Value::string("start_plan"))]));
@@ -292,6 +293,42 @@ fn plan_tool(name: &str, args: &Value, root: &Path, store: Option<&mut Store>) -
     }
     reply.insert(0, ("strategy", strategy));
     Ok(crate::canon::obj(reply))
+}
+
+/// Rough bytes per token for source text, for sizing work by what it reads.
+const BYTES_PER_TOKEN: u64 = 4;
+
+/// What each step makes an agent read, from the files on disk: its own
+/// file (`bytes`, `tokens`) and, with the files of the steps it depends on,
+/// `with_deps_tokens`. `analysis_meta.read_tokens` is every planned file
+/// once. A lead slices work by this instead of by guess: a builder whose
+/// steps add up past its context will not finish.
+fn add_read_cost(strategy: &mut Value, root: &Path) {
+    let Some(Value::Array(steps)) = crate::canon::get_mut(strategy, "steps") else { return };
+    let size = |file: Option<&str>| file.and_then(|f| std::fs::metadata(root.join(f)).ok()).filter(|m| m.is_file()).map(|m| m.len()).unwrap_or(0);
+    let by_index: Vec<(i64, u64, String)> = steps.iter().map(|s| {
+        let file = crate::canon::get(s, "file").and_then(crate::canon::as_str);
+        (crate::canon::get(s, "step_index").and_then(crate::canon::as_i64).unwrap_or(-1), size(file), file.unwrap_or("").to_string())
+    }).collect();
+    let tokens = |bytes: u64| bytes.div_ceil(BYTES_PER_TOKEN);
+    let mut seen = std::collections::BTreeSet::new();
+    let mut total = 0u64;
+    for step in steps.iter_mut() {
+        let file = crate::canon::get(step, "file").and_then(crate::canon::as_str).unwrap_or("").to_string();
+        let own = size(Some(&file));
+        if seen.insert(file) { total += own; }
+        let deps: Vec<i64> = crate::canon::get(step, "depends_on").and_then(crate::canon::as_array).map(|d| d.iter().filter_map(crate::canon::as_i64).collect()).unwrap_or_default();
+        let mut files = std::collections::BTreeSet::new();
+        let with_deps = own + by_index.iter().filter(|(i, _, f)| deps.contains(i) && files.insert(f.clone())).map(|(_, b, _)| *b).sum::<u64>();
+        crate::canon::insert(step, "read", crate::canon::obj(vec![
+            ("bytes", Value::Int(own as i64)),
+            ("tokens", Value::Int(tokens(own) as i64)),
+            ("with_deps_tokens", Value::Int(tokens(with_deps) as i64)),
+        ]));
+    }
+    if let Some(meta) = crate::canon::get_mut(strategy, "analysis_meta") {
+        crate::canon::insert(meta, "read_tokens", Value::Int(tokens(total) as i64));
+    }
 }
 
 fn wants_full(args: &Value) -> bool {
@@ -1105,6 +1142,17 @@ mod tests {
         assert!(text.contains(r#""named_files":["pkg/store.py"]"#), "{text}");
         assert!(text.contains(r#""role":"named""#) && text.contains(r#""role":"dependency""#), "{text}");
         assert!(!text.contains("other.py"), "{text}");
+        // Each step says what it makes an agent read, from the files on disk.
+        let steps = crate::canon::get(&reply, "steps").and_then(crate::canon::as_array).unwrap();
+        let store_step = steps.iter().find(|s| crate::canon::get(s, "file").and_then(crate::canon::as_str) == Some("pkg/store.py")).unwrap();
+        let read = crate::canon::get(store_step, "read").unwrap();
+        let bytes = std::fs::metadata(dir.join("pkg/store.py")).unwrap().len() as i64;
+        assert_eq!(crate::canon::get(read, "bytes").and_then(crate::canon::as_i64), Some(bytes), "{text}");
+        assert_eq!(crate::canon::get(read, "tokens").and_then(crate::canon::as_i64), Some((bytes + 3) / 4));
+        let models = std::fs::metadata(dir.join("pkg/models.py")).unwrap().len() as i64;
+        assert_eq!(crate::canon::get(read, "with_deps_tokens").and_then(crate::canon::as_i64), Some((bytes + models + 3) / 4), "store.py depends on models.py: {text}");
+        let meta = crate::canon::get(&reply, "analysis_meta").unwrap();
+        assert_eq!(crate::canon::get(meta, "read_tokens").and_then(crate::canon::as_i64), Some((bytes + models + 3) / 4), "{text}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
