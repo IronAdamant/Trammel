@@ -18,7 +18,9 @@ Give it a goal and a project. It reads the imports and symbols, orders the files
 | Call | What it saves the agent |
 |---|---|
 | `start_plan` / `decompose` | One call returns the files a goal touches, code in dependency order and then tests, each with a role and goal relevance. Name the files in the goal (or pass `files`) and the plan starts from them plus a few direct neighbours. Worth it for multi-file changes and handoffs; for a one-file edit, just edit. |
-| `verify_step` | Edits applied to a copy of the project, a syntax preflight, and the project's tests, without touching the working tree. The copy and its cargo target dir are kept, so a second run rebuilds only what changed. `ref: "HEAD"` tests a clean checkout of a commit instead (tracked files, line endings as a fresh checkout makes them). The reply says where the copy is and how long its deepest build path gets, what the run left behind (files created, changed, deleted, or with only their line endings changed), and each failed test's own message. `plan_id` and `step_id` store the outcome on a plan step, and a pass marks the step passed. An unchanged earlier pass of the same command is returned with `cached` instead of running again. `timeout_s` (default 300, 600 per call); `background: true` plus `job_status` for longer runs. Output is capped at 4 KB. |
+| `verify_step` | "Does this commit pass?" before a push, a merge or a hand-back, with no plan needed: `ref: "HEAD"` runs the tests on a clean checkout of the commit (tracked files, line endings as a fresh checkout makes them), and no `ref` tests the working tree as it is, both in a copy, never in your tree. Every run keeps a receipt keyed by the exact tree, the command and the environment, and the reply carries `evidence`, a pointer an Adsertio claim takes as it is. The same question asked again is answered from the receipt at once (`stored`, with when it ran); `rerun: true` runs it again. The reply says `PASS` or `FAIL` in `summary`, each failed test with its message, where the copy is and how deep its build paths go, and what the run left behind. The copy and its cargo target dir are kept, so a second run rebuilds only what changed. `edits` checks files before you write them; `plan_id` and `step_id` also store the outcome on a plan step. A call blocks until the run ends (`timeout_s`, default 300, at most six hours); `waitSeconds` returns a `job_id` early for `job_status`. The test command and everything it starts are stopped together when the run ends, times out or is cancelled. |
+| `find_receipt` | "Did suite X pass on commit Y?" for a reviewer, without running anything: the receipts for a commit (or the working tree) and a command, each with passed or failed, when it ran, and its evidence pointer. |
+| `decompose` read cost | Each step says how much it makes an agent read (`read.tokens`, from the files on disk), so a lead can slice a builder's work to fit its context. |
 | `get_plan` / `resume` / `add_note` | A saved plan with step status, claims, each step's last verify outcome, and the previous agent's notes: how a new session or a sub-agent picks up work cold. `resume` also names the first step without a passing verify. |
 | `add_constraint` / `get_constraints` | Rules and known-bad approaches that every later agent reads before editing. |
 | `claim_step` / `available_steps` / `record_steps` | Several agents on one plan without doing the same step twice. Claims expire after 10 minutes. |
@@ -64,7 +66,7 @@ Every tool is in one group. Agents choose a project's groups in its AGENTS.md (s
 |---|---|---|
 | `core` (always on) | `start_plan`, `decompose`, `get_plan`, `resume`, `complete_plan`, `status` | |
 | `plan` | `explore`, `list_plans`, `update_plan_status`, `merge_plans`, `export_plan`, `record_steps`, `history`, `estimate`, `list_strategies` | |
-| `verify` | `verify_step`, `verify_plan`, `job_status`, `cancel_job` | Chisel `start_job` / `job_status` |
+| `verify` | `verify_step`, `verify_plan`, `job_status`, `cancel_job`, `find_receipt` | Chisel `start_job` / `job_status` |
 | `recipes` | `save_recipe`, `get_recipe`, `list_recipes` | |
 | `constraints` | `add_constraint`, `get_constraints`, `deactivate_constraint`, `resolve_failure`, `failure_history` | |
 | `locks` | `claim_step`, `release_step`, `available_steps` | Chisel locks, CoordinationHub leases |
@@ -111,14 +113,14 @@ trammel: disable locks, notes
 
 Use `trammel: tools <groups>` instead to keep only what you name (plus `core`). Lists take group or tool names, separated by commas or spaces. A wrong name is ignored with a warning in the `initialize` instructions and in `status`; it never stops the server. `TRAMMEL_TOOLS` / `TRAMMEL_DISABLE` in the server's `env` override the matching line.
 
-`tools/list` sizes: default 16,434 bytes; with `TRAMMEL_MCP_SURFACE=all` 30,293, minus `locks` 28,231, minus `notes` 29,531, minus both 27,469; `TRAMMEL_TOOLS=core` 8,500.
+`tools/list` sizes: default 17,554 bytes; with `TRAMMEL_MCP_SURFACE=all` 31,405, minus `locks` 29,343, minus `notes` 30,502, minus both 28,440; `TRAMMEL_TOOLS=core` 8,114; behind Mem-Harness with its usual switches 16,503.
 
 A typical loop:
 
 1. `get_constraints` and `get_recipe` for anything learned earlier.
 2. `start_plan` with the goal. Keep the `plan_id`; each step in the reply has its `id`. Files the goal names that do not exist yet are `create` steps.
-3. For each step: edit, then `verify_step` with the changed files and the step's `plan_id` and `step_id`, so the outcome is stored on the step and a pass marks it `passed`. Fix and repeat until it passes. Read `left_behind` and `failed_tests` in the reply. If nothing changed since the same command passed, the reply is that run's result with `cached` (`rerun: true` runs the tests anyway).
-4. Before you push, `verify_step` with `ref: "HEAD"` runs the tests on a clean checkout of the commit, as CI will see it.
+3. For each step: edit, then `verify_step` with the changed files and the step's `plan_id` and `step_id`, so the outcome is stored on the step and a pass marks it `passed`. Fix and repeat until it passes. Read `left_behind` and `failed_tests` in the reply. If the same command already ran on this exact tree, the reply is that run's outcome with `stored` (`rerun: true` runs the tests anyway).
+4. Before you push, `verify_step` with `ref: "HEAD"` runs the tests on a clean checkout of the commit, as CI will see it, and keeps the receipt. A reviewer checks it with `find_receipt`.
 5. `complete_plan` with `verify: true` and `note` runs the tests, adds the handoff note and closes the plan in one call (a failure leaves it open). It saves the strategy as a recipe.
 
 For a three-step plan that is 1 + 3 + 1 = 5 calls: `start_plan`, one `verify_step` per step, `complete_plan`. Before this release the same loop took 8: `get_plan` for the step ids, and `verify_step`, `add_note` and `complete_plan` at the end.
@@ -131,12 +133,17 @@ Every tool is also a subcommand. Output is one JSON object on stdout; `--human` 
 
 ```bash
 trammel doctor                                   # store path, languages, next steps
+trammel ready --json                             # one line: ready, state, summary, fix
+trammel verify_step --ref HEAD --test_cmd "cargo test"   # does HEAD pass? keeps a receipt
+trammel find_receipt --ref HEAD                  # did it pass? nothing runs
 trammel decompose --goal "add retries to the HTTP client" --project-root .
 trammel start_plan --goal "add retries to the HTTP client" --summary_only true
 trammel get_plan --plan_id 1
 trammel "refactor auth module" --dry-run         # plan only, nine orderings
 trammel "fix tests" --test-cmd pytest -x -q      # plan, then run the tests per ordering
 ```
+
+`trammel ready` answers in well under a second, from the store file alone: `ready` is true whenever the store can be read (Trammel builds no index; `state` is `missing` before the first plan or verify creates the store), false with a `fix` for a store that does not parse (`damaged`) or an old `trammel.db` that needs `trammel migrate` (`stale`). Without `--json` it prints the summary and the fix.
 
 `trammel migrate` imports an old Python `trammel.db` into `.trammel/` and leaves the SQLite file in place.
 
@@ -164,7 +171,7 @@ Optional. `.trammel.json` in the project root (or `[tool.trammel]` in `pyproject
 }
 ```
 
-`verify_step` takes its test command from the call's `test_cmd`, then this file, then the language default (`python -m unittest`, `cargo test`, `npm test`, `go test ./...`, and so on), and its time limit from `timeout_s`, then `verify_timeout_s`, then 300 seconds. A call that waits stops at 600 seconds; with `background: true` a job may run 3600. `TRAMMEL_TELEMETRY=1` records local usage counts; nothing leaves the machine.
+`verify_step` takes its test command from the call's `test_cmd`, then this file, then the language default (`python -m unittest`, `cargo test`, `npm test`, `go test ./...`, and so on), and its time limit from `timeout_s`, then `verify_timeout_s`, then 300 seconds. A run may take up to six hours (21600 seconds); the call blocks until it ends, or returns a `job_id` early with `waitSeconds`. `TRAMMEL_TELEMETRY=1` records local usage counts; nothing leaves the machine.
 
 ## Benchmarks
 

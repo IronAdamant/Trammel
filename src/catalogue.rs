@@ -38,8 +38,8 @@ const VERIFY: &[Param] = &[
     ("test_cmd", "cmd", false, "Test command as a string or argv array. Default: .trammel.json test_cmd, else the language default (python -m unittest, cargo test, npm test, go test ./...)."),
     ("language", "string", false, "Override language detection for the default test command."),
     ("full_output", "boolean", false, "Return the whole test output instead of 4 KB head and tail."),
-    ("timeout_s", "number", false, "Seconds the test command may run. Default: verify_timeout_s in .trammel.json, else 300. A call that waits is capped at 600; with background: true, 3600."),
-    ("ref", "string", false, "Verify a clean checkout of this commit (branch, tag, id, e.g. HEAD) instead of the working tree: tracked files only, line endings as a fresh checkout makes them. The project's index and worktrees are not touched."),
+    ("timeout_s", "number", false, "Seconds the test command may run before it and every process it started are stopped. Default: verify_timeout_s in .trammel.json, else 300; at most 21600."),
+    ("ref", "string", false, "Verify a clean checkout of this commit (branch, tag, id, e.g. HEAD) instead of the working tree: tracked files only, line endings as a fresh checkout makes them. Your index and worktrees are not touched."),
 ];
 
 struct Tool {
@@ -52,7 +52,7 @@ struct Tool {
 const TOOLS: &[Tool] = &[
     Tool { name: "start_plan", description: "Plan a change that spans several files and save it. Use it when the files must change in dependency order, or when another agent or a later session will continue the work (get_plan, add_note). Skip it for a one- or two-file edit you can make now. Name the files in the goal or pass files: the plan starts from them, adds a few direct dependencies, dependents and tests ranked below them, and lists code before tests, each step with a role. Without named files it ranks the whole repo by goal words (15 files). Returns plan_id and each step's id.",
         params: &[("persist", "boolean", false, "Default true. false returns the plan without saving it."), ("strategy", "string", false, "Strategy name to record on the saved plan."), FULL], extra: &[PLAN] },
-    Tool { name: "decompose", description: "Plan a change without saving it: which files it touches and in what order (dependencies first, tests last), with goal relevance and each file's role (named, dependency, dependent, test). Read-only. Same options as start_plan. Not worth it for a single-file fix. full: true adds symbols and the import graph.",
+    Tool { name: "decompose", description: "Plan a change without saving it: which files it touches and in what order (dependencies first, tests last), with goal relevance and each file's role (named, dependency, dependent, test). Each step's read.tokens says how much it makes an agent read, so you can slice work for a builder by reading cost. Read-only. Same options as start_plan. Not worth it for a single-file fix. full: true adds symbols and the import graph.",
         params: &[FULL], extra: &[PLAN] },
     Tool { name: "explore", description: "Plan a change and return num_beams alternative step orderings (bottom_up, top_down, ...). Read-only.",
         params: &[], extra: &[PLAN] },
@@ -74,12 +74,14 @@ const TOOLS: &[Tool] = &[
         params: &[("plan_a_id", "integer", true, "First plan id."), ("plan_b_id", "integer", true, "Second plan id."), ("strategy", "sequential|interleave", false, "Default sequential.")], extra: &[] },
     Tool { name: "export_plan", description: "Return a saved plan as a trammel.plan document (steps with their id and last verification), and write it to path when given.",
         params: &[PLAN_ID, ("path", "string", false, "File to write the JSON to.")], extra: &[] },
-    Tool { name: "verify_step", description: "Run the tests against edits in a copy of the project; the real tree is never touched. Use it to check an edit before writing it, to check the commit you will push (ref: HEAD, a clean checkout), or when other agents share your working tree. The copy and its cargo target dir are kept per project, so later runs rebuild only what changed. The reply has copy.path and copy.longest_path (refused past Windows' 259 characters), left_behind (files the run created, changed, deleted, or whose line endings changed), and for a failure failed_tests with each test's message. With plan_id and step_id the outcome is stored on that step; a pass marks it passed. An unchanged earlier pass of the same command is returned with cached. Unbalanced brackets fail at once. Long runs: background: true and job_status. Output capped at 4 KB.",
-        params: &[("edits", "edits", false, "Files to write in the copy: [{path, content}], content is the whole new file."), ("background", "boolean", false, "Return a job_id at once and run in the background (up to 3600 s); read the result with job_status. Needs the MCP server."), ("plan_id", "integer", false, "With step_id: store the outcome (passed, command, commit or working tree, time, failure excerpt) on that plan step."), ("step_id", "integer", false, "The step `id` from start_plan, get_plan or resume (not step_index). Needs plan_id."), ("rerun", "boolean", false, "Run even if a cached pass applies.")], extra: &[VERIFY] },
-    Tool { name: "job_status", description: "State of a verify_step background job: running (with elapsed_s), completed or cancelled (with the verify result), or not_found. wait_s waits here, up to 600 s, for it to finish.",
-        params: &[("job_id", "string", true, "Id from verify_step with background: true."), ("wait_s", "number", false, "Seconds to wait for the job to finish before answering. Default 0, at most 600.")], extra: &[] },
-    Tool { name: "cancel_job", description: "Stop a running verify_step background job; its test command is killed. job_status then returns the cancelled result.",
-        params: &[("job_id", "string", true, "Id from verify_step with background: true.")], extra: &[] },
+    Tool { name: "verify_step", description: "Does this commit pass? Check the commit you are about to push or merge (ref: \"HEAD\"), or the working tree as it is: the tests run in a clean copy, never in your tree, and no plan is needed. The reply says PASS or FAIL in summary, lists each failed test with its message, and keeps a receipt keyed by the exact tree, command and environment; evidence is the pointer for a claim. The same tree and command asked again answers at once from the receipt (stored, with when it ran); rerun: true runs it again. Blocks until the run ends; waitSeconds returns a job_id early. edits checks files before you write them. With plan_id and step_id the outcome is also stored on that plan step. The copy keeps its build cache, so reruns rebuild only what changed.",
+        params: &[("edits", "edits", false, "Files to write in the copy: [{path, content}], content is the whole new file."), ("waitSeconds", "number", false, "Return after this many seconds with a job_id if the run has not ended; job_status then waits for it. Default: wait until it ends."), ("background", "boolean", false, "Same as waitSeconds: 0."), ("plan_id", "integer", false, "With step_id: store the outcome on that plan step; a pass marks it passed."), ("step_id", "integer", false, "The step `id` from start_plan, get_plan or resume (not step_index). Needs plan_id."), ("rerun", "boolean", false, "Run even when a receipt for this exact tree and command exists.")], extra: &[VERIFY] },
+    Tool { name: "find_receipt", description: "Did suite X pass on commit Y? Look up verify_step receipts without running anything: by ref (a commit; default the working tree as it is now) and test_cmd, or by receipt_id. Each receipt says passed or failed, when it ran, whether this environment matches, and its evidence pointer for a claim.",
+        params: &[("ref", "string", false, "Commit, branch or tag. Default: the working tree as it is now."), ("test_cmd", "cmd", false, "Only receipts of this command. Default: any command."), ("receipt_id", "integer", false, "One receipt by its id (receipt.id in a verify_step reply)."), ("limit", "integer", false, "Default 5.")], extra: &[] },
+    Tool { name: "job_status", description: "Wait for a verify job and get its result. Call it once: it waits until the job ends (completed, failed or cancelled, with the verify result) and returns. Do not poll. waitSeconds: 0 reads progress at once.",
+        params: &[("job_id", "string", true, "Id from verify_step."), ("waitSeconds", "number", false, "Seconds to wait before answering if the job is still running. Default: until it ends (at most six hours).")], extra: &[] },
+    Tool { name: "cancel_job", description: "Stop a verify job: its test command and every process it started are stopped. job_status then returns the cancelled result.",
+        params: &[("job_id", "string", true, "Id from verify_step.")], extra: &[] },
     Tool { name: "verify_plan", description: "Run verify_step for each step of a saved plan that carries file content, in order, stopping at the first failure, and store each outcome on its step. Steps without content count as done. The whole call stops after 600 s with timed_out.",
         params: &[PLAN_ID], extra: &[VERIFY] },
     Tool { name: "record_steps", description: "Set the status of plan steps, e.g. skipped (verify_step already marks a passing step passed). Unknown ids are listed in not_found.",
@@ -200,6 +202,35 @@ mod tests {
             let props = crate::canon::get(&schema, "properties").and_then(|p| if let Value::Object(f) = p { Some(f.len()) } else { None }).unwrap_or(0);
             assert!(props >= 1, "{name} has no properties");
         }
+    }
+
+    /// Text a shell damaged on its way into a description: command output
+    /// pasted in (`id` once became "uid=197609(miko5) gid=..."), or a
+    /// backticked word removed, which leaves a gap or an empty pair.
+    pub(crate) fn damage(text: &str) -> Option<String> {
+        for marker in ["uid=", "gid=", "groups=", "``", "  ", " ,", " . ", "( )", "()", "$(", "\t"] {
+            if text.contains(marker) { return Some(format!("contains {marker:?}")); }
+        }
+        if text.matches('`').count() % 2 == 1 { return Some("has an unpaired backtick".into()); }
+        if text != text.trim() { return Some("starts or ends with a space".into()); }
+        None
+    }
+
+    #[test]
+    fn no_description_was_damaged_by_a_shell() {
+        let mut texts: Vec<(String, &str)> = vec![("instructions".into(), crate::mcp::INSTRUCTIONS)];
+        for tool in TOOLS {
+            texts.push((tool.name.to_string(), tool.description));
+            for (key, _, _, text) in tool.params.iter().chain(tool.extra.iter().flat_map(|g| g.iter())).chain(std::iter::once(&ROOT)) {
+                texts.push((format!("{}.{key}", tool.name), text));
+            }
+        }
+        for (place, text) in texts {
+            assert!(damage(text).is_none(), "{place}: {} in {text:?}", damage(text).unwrap());
+        }
+        // The fault that shipped in 4.5.x is caught.
+        assert!(damage("The step uid=197609(miko5) gid=197609 groups=197609 from get_plan or resume").is_some());
+        assert!(damage("The step  from get_plan or resume").is_some());
     }
 
     #[test]

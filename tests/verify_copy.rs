@@ -18,7 +18,7 @@ struct Live { child: std::process::Child, stdin: std::process::ChildStdin, lines
 impl Live {
     fn start(dir: &Path, envs: &[(&str, &str)]) -> Live {
         let mut cmd = Command::new(trammel_mcp_bin());
-        cmd.current_dir(dir).env_remove("TRAMMEL_TOOLS").env_remove("TRAMMEL_DISABLE").env_remove("TRAMMEL_VERIFY_CACHE");
+        cmd.current_dir(dir).env_remove("TRAMMEL_TOOLS").env_remove("TRAMMEL_DISABLE").env_remove("MEM_HARNESS").env_remove("MEM_HARNESS_TOOL_PREFIX").env_remove("TRAMMEL_DB_PATH").env_remove("TRAMMEL_VERIFY_CACHE");
         for (k, v) in envs { cmd.env(k, v); }
         let mut child = cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
         let stdin = child.stdin.take().unwrap();
@@ -217,16 +217,17 @@ fn verify_outcomes_are_stored_on_plan_steps_and_resume_points_at_the_next() {
     let ok = live.call("verify_step", args(vec![("test_cmd", passing.clone()), ("plan_id", Value::Int(plan_id)), ("step_id", Value::Int(ids[0]))]));
     assert!(b(&ok, "success") && get(&ok, "recorded").is_some());
     assert_eq!(s(get(&ok, "recorded").unwrap(), "status"), "passed");
-    assert!(get(&ok, "cached").is_none(), "the first pass runs the tests");
+    assert!(get(&ok, "stored").is_none(), "the first pass runs the tests");
     let resumed = live.call("resume", args(vec![("plan_id", Value::Int(plan_id))]));
     assert_eq!(get(get(&resumed, "next_step").unwrap(), "id").and_then(as_i64), Some(ids[1]));
     for id in &ids[1..] {
-        let job = live.call("verify_step", args(vec![("test_cmd", passing.clone()), ("plan_id", Value::Int(plan_id)), ("step_id", Value::Int(*id)), ("background", Value::Bool(true))]));
-        let done = live.call("job_status", args(vec![("job_id", Value::string(s(&job, "job_id"))), ("wait_s", Value::Int(60))]));
+        // Nothing changed since the pass: the receipt answers at once, with
+        // no job to wait for, and the outcome is still stored on the step.
+        let done = live.call("verify_step", args(vec![("test_cmd", passing.clone()), ("plan_id", Value::Int(plan_id)), ("step_id", Value::Int(*id)), ("background", Value::Bool(true))]));
         assert_eq!(s(&done, "status"), "completed", "{}", stable(&done));
-        assert!(get(get(&done, "result").unwrap(), "recorded").is_some(), "{}", stable(&done));
-        // Nothing changed since the pass: the same result, not run again.
-        assert!(get(get(&done, "result").unwrap(), "cached").is_some(), "{}", stable(&done));
+        assert!(get(&done, "job_id").is_none(), "{}", stable(&done));
+        assert!(get(&done, "recorded").is_some(), "{}", stable(&done));
+        assert!(get(&done, "stored").is_some(), "{}", stable(&done));
     }
     let resumed = live.call("resume", args(vec![("plan_id", Value::Int(plan_id))]));
     assert!(matches!(get(&resumed, "next_step"), Some(Value::Null)), "{}", stable(&resumed));
@@ -244,11 +245,11 @@ fn verify_outcomes_are_stored_on_plan_steps_and_resume_points_at_the_next() {
     // A change to a file runs the tests again; rerun does too.
     std::fs::write(dir.join("models.py"), "class Item:\n    stock = 0\n").unwrap();
     let fresh = live.call("verify_step", args(vec![("test_cmd", passing.clone())]));
-    assert!(b(&fresh, "success") && get(&fresh, "cached").is_none(), "{}", stable(&fresh));
+    assert!(b(&fresh, "success") && get(&fresh, "stored").is_none(), "{}", stable(&fresh));
     let again = live.call("verify_step", args(vec![("test_cmd", passing.clone())]));
-    assert!(get(&again, "cached").is_some(), "{}", stable(&again));
+    assert!(get(&again, "stored").is_some(), "{}", stable(&again));
     let forced = live.call("verify_step", args(vec![("test_cmd", passing.clone()), ("rerun", Value::Bool(true))]));
-    assert!(get(&forced, "cached").is_none(), "{}", stable(&forced));
+    assert!(get(&forced, "stored").is_none(), "{}", stable(&forced));
     live.finish();
     forget(&dir);
 }
@@ -286,7 +287,8 @@ fn the_copy_reports_its_depth_and_windows_refuses_a_copy_too_deep() {
         assert!(get(&reply, "path_warning").is_none(), "the limit is Windows'");
     }
     let mut live = Live::start(&dir, &[("TRAMMEL_VERIFY_CACHE", over.to_str().unwrap())]);
-    let reply = live.call("verify_step", args(vec![("test_cmd", noop)]));
+    // rerun: the tree passed a moment ago, and a receipt would answer.
+    let reply = live.call("verify_step", args(vec![("test_cmd", noop), ("rerun", Value::Bool(true))]));
     live.finish();
     if cfg!(windows) {
         assert_eq!(s(&reply, "code"), "path_too_long", "{}", stable(&reply));

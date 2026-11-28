@@ -43,6 +43,20 @@ fn run(args: &[String]) -> Result<ExitCode, Failure> {
     let telemetry = env::var("TRAMMEL_TELEMETRY").ok().as_deref() == Some("1");
     let command = args.iter().find(|a| !a.starts_with('-')).cloned();
     match command.as_deref() {
+        Some("ready") => {
+            let root = find_root(&cwd);
+            let legacy = crate::root::legacy_db(&root, store.as_deref());
+            let answer = crate::ready::report(&root, &store_dir(&root, store.as_deref()), legacy.as_deref());
+            if args.iter().any(|a| a == "--json") {
+                println!("{}", stable(&answer));
+            } else {
+                let text = |k: &str| crate::canon::get(&answer, k).and_then(crate::canon::as_str).unwrap_or("").to_string();
+                println!("{}", text("summary"));
+                let fix = text("fix");
+                if !fix.is_empty() { println!("fix: {fix}"); }
+            }
+            Ok(ExitCode::SUCCESS)
+        }
         Some("doctor") => { emit(&doctor::report(&cwd, store.as_deref()), human); Ok(ExitCode::SUCCESS) }
         Some("migrate") => migrate_cmd(args, &cwd, store.as_deref(), human),
         Some("dump") => dump_cmd(&cwd, store.as_deref(), human),

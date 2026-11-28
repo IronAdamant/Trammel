@@ -19,10 +19,11 @@ const DEFAULT_CAP: usize = 4096;
 /// incremental build of a large workspace, well under an MCP client's idle
 /// timeout.
 pub const DEFAULT_TIMEOUT_S: u64 = 300;
-/// The longest a verify that answers in the same call may run.
-pub const MAX_SYNC_TIMEOUT_S: u64 = 600;
-/// The longest a background verify (a job) may run.
-pub const MAX_JOB_TIMEOUT_S: u64 = 3600;
+/// The longest a verify may run, waited for or as a job: six hours, for a
+/// full build and test of a large workspace on a loaded machine. A call
+/// blocks until the run ends; the host moves a long call to the background
+/// and tells the agent when it returns.
+pub const MAX_TIMEOUT_S: u64 = 21_600;
 
 pub struct VerifyRequest {
     pub edits: Vec<(String, String)>,
@@ -205,7 +206,7 @@ fn run(ready: Ready, request: &VerifyRequest) -> Value {
     if outcome.timed_out {
         crate::canon::insert(&mut out, "timed_out", Value::Bool(true));
         crate::canon::insert(&mut out, "hint", Value::string(format!(
-            "The test command ran past timeout_s ({}s) and was killed. Pass a larger timeout_s (up to {MAX_SYNC_TIMEOUT_S} per call), set verify_timeout_s in .trammel.json, or pass background: true (up to {MAX_JOB_TIMEOUT_S}s) and poll job_status. The copy and its build cache are kept, so the next run starts where this one stopped.",
+            "The test command ran past timeout_s ({}s) and was stopped. Call verify_step again with a larger timeout_s (up to {MAX_TIMEOUT_S}), or set verify_timeout_s in .trammel.json. The copy and its build cache are kept, so the next run starts where this one stopped.",
             request.timeout.as_secs()
         )));
     }
@@ -307,10 +308,14 @@ fn run_cmd(cwd: &Path, cmd: &[String], timeout: Duration, env: &[(&str, PathBuf)
     let mut command = Command::new(program(&cmd[0]));
     command.args(&cmd[1..]).current_dir(cwd).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     for (key, value) in env { command.env(key, value); }
+    crate::killtree::prepare(&mut command);
     let mut child = match command.spawn() {
         Ok(child) => child,
         Err(err) => return failed(format!("could not start {}: {err}. Pass test_cmd or set it in .trammel.json", cmd[0])),
     };
+    // Everything the command starts is in one group, stopped with it below:
+    // no process outlives the run, whether it ends, times out or is cancelled.
+    let tree = crate::killtree::Tree::adopt(&child);
     // Read both pipes while the test runs. Reading after exit deadlocks once
     // the output fills the pipe buffer, and the run then looks like a timeout.
     let (stdout, out_reader) = drain(child.stdout.take());
@@ -319,23 +324,40 @@ fn run_cmd(cwd: &Path, cmd: &[String], timeout: Duration, env: &[(&str, PathBuf)
     loop {
         let cancelled = cancel.map(|c| c.load(Ordering::Relaxed)).unwrap_or(false);
         if cancelled || start.elapsed() > timeout {
+            tree.stop();
             let _ = child.kill();
             let _ = child.wait();
-            // Do not join the readers: a grandchild may still hold the pipes.
-            let why = if cancelled { "cancelled by cancel_job".to_string() } else { format!("test command exceeded {}s and was killed", timeout.as_secs()) };
+            join_briefly(out_reader, err_reader);
+            let why = if cancelled { "cancelled by cancel_job".to_string() } else { format!("test command exceeded {}s and was stopped with every process it started", timeout.as_secs()) };
             let trace = format!("{why}\n{}", text_of(&stderr));
             return Ran { success: false, output: text_of(&stdout), trace, timed_out: !cancelled, cancelled };
         }
         match child.try_wait() {
             Ok(Some(status)) => {
-                let _ = out_reader.join();
-                let _ = err_reader.join();
+                // A process the command left running in the background would
+                // hold the pipes open (and the readers with them): stop it.
+                tree.stop();
+                join_briefly(out_reader, err_reader);
                 return Ran { success: status.success(), output: text_of(&stdout), trace: text_of(&stderr), timed_out: false, cancelled: false };
             }
             Ok(None) => std::thread::sleep(Duration::from_millis(5)),
-            Err(err) => return failed(err.to_string()),
+            Err(err) => {
+                tree.stop();
+                return failed(err.to_string());
+            }
         }
     }
+}
+
+/// Wait up to two seconds for the pipe readers; a process outside the
+/// group that still holds a pipe must not hang the reply.
+fn join_briefly(out: std::thread::JoinHandle<()>, err: std::thread::JoinHandle<()>) {
+    let until = Instant::now() + Duration::from_secs(2);
+    while Instant::now() < until && !(out.is_finished() && err.is_finished()) {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    if out.is_finished() { let _ = out.join(); }
+    if err.is_finished() { let _ = err.join(); }
 }
 
 fn cap_text(text: &str, cap: usize, full: bool) -> (String, bool) {
@@ -564,8 +586,67 @@ mod tests {
         assert_eq!(get("timeout_s").and_then(|v| crate::canon::as_i64(&v)), Some(1));
         assert!(get("elapsed_s").and_then(|v| crate::canon::as_f64(&v)).unwrap() >= 1.0);
         let hint = get("hint").and_then(|v| crate::canon::as_str(&v).map(String::from)).unwrap();
-        assert!(hint.contains("timeout_s") && hint.contains("verify_timeout_s") && hint.contains("background"), "{hint}");
+        assert!(hint.contains("timeout_s") && hint.contains("verify_timeout_s") && hint.contains("21600"), "{hint}");
         assert!(get("output").and_then(|v| crate::canon::as_str(&v).map(String::from)).unwrap().contains("started"), "output printed before the timeout is kept");
+        crate::workspace::forget(&dir);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// A command that starts a 60-second sleeper, writes its pid to `pid`,
+    /// and then either waits for it (`stay`) or exits at once.
+    fn spawner(pid: &Path, stay: bool) -> Vec<String> {
+        if cfg!(windows) {
+            let wait = if stay { "; Start-Sleep 60" } else { "" };
+            vec!["powershell".into(), "-NoProfile".into(), "-NonInteractive".into(), "-Command".into(),
+                format!("$p = Start-Process -FilePath ping -ArgumentList '-n','60','127.0.0.1' -WindowStyle Hidden -PassThru; Set-Content -Path '{}' -Value $p.Id{wait}", pid.display())]
+        } else {
+            let wait = if stay { "; wait" } else { "" };
+            vec!["sh".into(), "-c".into(), format!("sleep 60 & echo $! > '{}'{wait}", pid.display())]
+        }
+    }
+
+    fn gone_soon(pid_file: &Path) -> bool {
+        let pid: u32 = fs::read_to_string(pid_file).unwrap_or_default().trim().parse().unwrap_or_else(|_| panic!("no pid in {}", pid_file.display()));
+        let until = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < until {
+            if !crate::killtree::alive(pid) { return true; }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        false
+    }
+
+    #[test]
+    fn no_process_outlives_a_run_that_ends_times_out_or_is_cancelled() {
+        let dir = scratch("tree");
+        // Times out: the sleeper the command started is stopped too. The
+        // limit leaves a cold PowerShell on a CI runner time to start it.
+        let pid = dir.join("timeout.pid");
+        let verdict = verify(&VerifyRequest::new(dir.clone(), spawner(&pid, true), Duration::from_secs(if cfg!(windows) { 25 } else { 4 })));
+        assert_eq!(crate::canon::get(&verdict, "timed_out").and_then(crate::canon::as_bool), Some(true), "{}", crate::canon::stable(&verdict));
+        assert!(gone_soon(&pid), "the timed-out command's child is still running");
+        // Cancelled.
+        let pid = dir.join("cancel.pid");
+        let flag = Arc::new(AtomicBool::new(false));
+        let request = VerifyRequest { cancel: Some(Arc::clone(&flag)), ..VerifyRequest::new(dir.clone(), spawner(&pid, true), Duration::from_secs(60)) };
+        let file = pid.clone();
+        let setter = std::thread::spawn(move || {
+            let until = Instant::now() + Duration::from_secs(50);
+            while !file.is_file() && Instant::now() < until { std::thread::sleep(Duration::from_millis(50)); }
+            std::thread::sleep(Duration::from_millis(300));
+            flag.store(true, Ordering::Relaxed);
+        });
+        let verdict = verify(&request);
+        setter.join().unwrap();
+        assert_eq!(crate::canon::get(&verdict, "cancelled").and_then(crate::canon::as_bool), Some(true), "{}", crate::canon::stable(&verdict));
+        assert!(gone_soon(&pid), "the cancelled command's child is still running");
+        // Ends at once but leaves a process in the background: the run
+        // answers without waiting for it, and the process is stopped.
+        let pid = dir.join("left.pid");
+        let started = Instant::now();
+        let verdict = verify(&VerifyRequest::new(dir.clone(), spawner(&pid, false), Duration::from_secs(60)));
+        assert!(started.elapsed() < Duration::from_secs(30), "{:?}", started.elapsed());
+        assert_eq!(crate::canon::get(&verdict, "success").and_then(crate::canon::as_bool), Some(true), "{}", crate::canon::stable(&verdict));
+        assert!(gone_soon(&pid), "a process the command left behind is still running");
         crate::workspace::forget(&dir);
         let _ = fs::remove_dir_all(&dir);
     }
