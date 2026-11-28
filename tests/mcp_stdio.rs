@@ -101,7 +101,7 @@ fn an_agent_can_fill_arguments_from_tools_list_and_act_on_errors() {
         call(9, "claim_step", r#"{"plan_id":1,"step_id":2,"agent_id":"agent-b"}"#),
     ], &dir);
     let tools = match at(&replies[0], &["result", "tools"]) { trammel::json::Value::Array(items) => items.clone(), _ => panic!() };
-    assert_eq!(tools.len(), 35);
+    assert_eq!(tools.len(), 36);
     for tool in &tools {
         let name = trammel::canon::stable(at(tool, &["name"]));
         let description = trammel::canon::as_str(at(tool, &["description"])).unwrap();
@@ -148,7 +148,7 @@ fn initialize_echoes_every_published_protocol_it_supports() {
 /// Run the server with exactly these switch variables (inherited ones removed).
 fn switched(envs: &[(&str, &str)], requests: &[String]) -> (Option<i32>, Vec<trammel::json::Value>, String) {
     let mut cmd = Command::new(trammel_mcp_bin());
-    cmd.current_dir(std::env::temp_dir()).env_remove("TRAMMEL_TOOLS").env_remove("TRAMMEL_DISABLE").env_remove("TRAMMEL_MCP_SURFACE");
+    cmd.current_dir(std::env::temp_dir()).env_remove("TRAMMEL_TOOLS").env_remove("TRAMMEL_DISABLE").env_remove("MEM_HARNESS").env_remove("MEM_HARNESS_TOOL_PREFIX").env_remove("TRAMMEL_DB_PATH").env_remove("TRAMMEL_MCP_SURFACE");
     for (key, value) in envs { cmd.env(key, value); }
     let mut child = cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
     let mut stdin = child.stdin.take().unwrap();
@@ -178,7 +178,7 @@ const CORE: &[&str] = &["complete_plan", "decompose", "get_plan", "resume", "sta
 #[test]
 fn without_switches_the_listing_and_instructions_are_unchanged() {
     assert_eq!(listed(&[]), names(trammel::tools::PRIMARY));
-    assert_eq!(listed(&[("TRAMMEL_MCP_SURFACE", "all")]).len(), 35);
+    assert_eq!(listed(&[("TRAMMEL_MCP_SURFACE", "all")]).len(), 36);
     // Empty values count as unset.
     assert_eq!(listed(&[("TRAMMEL_TOOLS", ""), ("TRAMMEL_DISABLE", " ")]), names(trammel::tools::PRIMARY));
     let init = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"x","version":"0"}}}"#.to_string();
@@ -195,11 +195,11 @@ fn tools_and_disable_filter_by_group_and_by_tool() {
     let mut want: Vec<&str> = CORE.to_vec();
     want.extend(["available_steps", "claim_step", "release_step", "verify_step"]);
     assert_eq!(listed(&[("TRAMMEL_TOOLS", "LOCKS, verify_step")]), names(&want));
-    assert_eq!(listed(&[("TRAMMEL_TOOLS", "all")]).len(), 35);
+    assert_eq!(listed(&[("TRAMMEL_TOOLS", "all")]).len(), 36);
     // TRAMMEL_TOOLS replaces the surface default, then TRAMMEL_DISABLE applies.
     assert_eq!(listed(&[("TRAMMEL_TOOLS", "locks"), ("TRAMMEL_DISABLE", "release_step")]).len(), CORE.len() + 2);
     let all_but = listed(&[("TRAMMEL_MCP_SURFACE", "all"), ("TRAMMEL_DISABLE", "locks,notes")]);
-    assert_eq!(all_but.len(), 31);
+    assert_eq!(all_but.len(), 32);
     assert!(!all_but.iter().any(|n| ["claim_step", "release_step", "available_steps", "add_note"].contains(&n.as_str())));
     let primary_but = listed(&[("TRAMMEL_DISABLE", "get_recipe, notes")]);
     assert_eq!(primary_but.len(), trammel::tools::PRIMARY.len() - 2);
@@ -251,7 +251,10 @@ fn unknown_names_and_core_stop_the_server_with_exit_2() {
 /// instructions for them (left_behind, copy depth, next_step); after 4.5.1
 /// complete_plan's verify, note, test_cmd and ref, verify_step's rerun, and
 /// the descriptions and instructions for create steps, step ids from
-/// start_plan, passing steps marked passed and cached passes. Any other
+/// start_plan, passing steps marked passed and cached passes; 4.6.0 the
+/// find_receipt tool, waitSeconds on verify_step and job_status, the
+/// six-hour limit, and descriptions and instructions that lead with "does
+/// this commit pass?" and receipts. Any other
 /// difference fails, so the default surface only changes deliberately.
 #[test]
 fn default_output_matches_the_recorded_golden() {
@@ -267,6 +270,8 @@ fn default_output_matches_the_recorded_golden() {
             .current_dir(dir)
             .env_remove("TRAMMEL_TOOLS")
             .env_remove("TRAMMEL_DISABLE")
+            .env_remove("MEM_HARNESS")
+            .env_remove("MEM_HARNESS_TOOL_PREFIX")
             .env("TRAMMEL_MCP_SURFACE", surface)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -299,7 +304,7 @@ struct Live { child: std::process::Child, stdin: std::process::ChildStdin, lines
 impl Live {
     fn start(dir: &std::path::Path, envs: &[(&str, &str)]) -> Live {
         let mut cmd = Command::new(trammel_mcp_bin());
-        cmd.current_dir(dir).env_remove("TRAMMEL_TOOLS").env_remove("TRAMMEL_DISABLE").env("TRAMMEL_MCP_SURFACE", "all");
+        cmd.current_dir(dir).env_remove("TRAMMEL_TOOLS").env_remove("TRAMMEL_DISABLE").env_remove("MEM_HARNESS").env_remove("MEM_HARNESS_TOOL_PREFIX").env_remove("TRAMMEL_DB_PATH").env("TRAMMEL_MCP_SURFACE", "all");
         for (k, v) in envs { cmd.env(k, v); }
         let mut child = cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
         let stdin = child.stdin.take().unwrap();
@@ -335,7 +340,7 @@ fn an_agent_tools_block_in_agents_md_chooses_the_groups() {
     assert!(tail[1].starts_with("Tool groups on: core, plan, verify, recipes, constraints, maintenance; off: locks, notes. Change them in AGENTS.md"), "{}", tail[1]);
     live.send(LIST);
     let names = tool_names(&live.next());
-    assert_eq!(names.len(), 31);
+    assert_eq!(names.len(), 32);
     assert!(!names.iter().any(|n| ["claim_step", "release_step", "available_steps", "add_note"].contains(&n.as_str())));
     live.send(r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"add_note","arguments":{}}}"#);
     let reply = live.next();
@@ -358,23 +363,23 @@ fn editing_the_block_mid_session_updates_the_list_and_notifies() {
     let dir = project("live", None);
     let mut live = Live::start(&dir, &[]);
     live.send(LIST);
-    assert_eq!(tool_names(&live.next()).len(), 35);
+    assert_eq!(tool_names(&live.next()).len(), 36);
     std::fs::write(dir.join("AGENTS.md"), "```agent-tools\ntrammel: disable locks\n```\n").unwrap();
     live.send(LIST);
     let first = live.next();
     assert_eq!(trammel::canon::as_str(at(&first, &["method"])), Some("notifications/tools/list_changed"), "{}", trammel::canon::stable(&first));
-    assert_eq!(tool_names(&live.next()).len(), 32);
+    assert_eq!(tool_names(&live.next()).len(), 33);
     // A change that leaves the list as it is sends no notification.
     std::fs::write(dir.join("AGENTS.md"), "```agent-tools\n# still one agent\ntrammel: disable locks\n```\n").unwrap();
     live.send(LIST);
     let reply = live.next();
     assert!(trammel::canon::get(&reply, "method").is_none());
-    assert_eq!(tool_names(&reply).len(), 32);
+    assert_eq!(tool_names(&reply).len(), 33);
     // Removing the file restores the defaults, with a notification.
     std::fs::remove_file(dir.join("AGENTS.md")).unwrap();
     live.send(LIST);
     assert_eq!(trammel::canon::as_str(at(&live.next(), &["method"])), Some("notifications/tools/list_changed"));
-    assert_eq!(tool_names(&live.next()).len(), 35);
+    assert_eq!(tool_names(&live.next()).len(), 36);
     live.finish();
     let _ = std::fs::remove_dir_all(&dir);
 }

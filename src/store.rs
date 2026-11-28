@@ -309,6 +309,79 @@ impl Store {
         Some(status)
     }
 
+    /// The standing plan that holds verify receipts, if any.
+    pub fn receipt_plan(&self) -> Option<i64> {
+        self.rows("plans").into_iter().find(|row| canon::get(row, "kind").and_then(canon::as_str) == Some("receipts")).and_then(|row| canon::get(row, "id").and_then(canon::as_i64))
+    }
+
+    /// Keep a receipt as a step of the receipts plan (made on first use).
+    /// `verification` is what a plan step keeps, so Adsertio reads it as one.
+    /// Past `receipts::KEEP` the oldest receipts go. Returns (plan, step).
+    pub fn add_receipt(&mut self, description: &str, receipt: Value, verification: Value) -> (i64, i64) {
+        let plan = match self.receipt_plan() {
+            Some(id) => id,
+            None => {
+                let id = self.next_id("plan");
+                let now = now_secs();
+                self.table_mut("plans").push(canon::obj(vec![
+                    ("id", Value::Int(id)),
+                    ("goal", Value::string("Verify receipts (verify_step runs without a plan)")),
+                    ("kind", Value::string("receipts")),
+                    ("strategy", Value::string("{}")),
+                    ("scaffold", Value::string("[]")),
+                    ("status", Value::string("running")),
+                    ("current_step", Value::Int(0)),
+                    ("total_steps", Value::Int(0)),
+                    ("created", Value::Float(now)),
+                    ("updated", Value::Float(now)),
+                ]));
+                id
+            }
+        };
+        let passed = canon::get(&verification, "passed").and_then(canon::as_bool) == Some(true);
+        let sid = self.next_id("step");
+        let index = self.rows("steps").iter().filter(|r| canon::get(r, "plan_id").and_then(canon::as_i64) == Some(plan)).filter_map(|r| canon::get(r, "step_index").and_then(canon::as_i64)).max().map(|i| i + 1).unwrap_or(0);
+        self.table_mut("steps").push(canon::obj(vec![
+            ("id", Value::Int(sid)),
+            ("plan_id", Value::Int(plan)),
+            ("step_index", Value::Int(index)),
+            ("description", Value::string(description)),
+            ("rationale", Value::string("")),
+            ("file", Value::Null),
+            ("depends_on", Value::string("[]")),
+            ("status", Value::string(if passed { "passed" } else { "failed" })),
+            ("role", Value::string("receipt")),
+            ("action", Value::string("verify")),
+            ("claimed_by", Value::Null),
+            ("claimed_at", Value::Null),
+            ("receipt", receipt),
+            ("verification", verification),
+        ]));
+        let steps = self.table_mut("steps");
+        let mine: Vec<usize> = steps.iter().enumerate().filter(|(_, r)| canon::get(r, "plan_id").and_then(canon::as_i64) == Some(plan)).map(|(i, _)| i).collect();
+        if mine.len() > crate::receipts::KEEP {
+            let drop: BTreeSet<usize> = mine[..mine.len() - crate::receipts::KEEP].iter().copied().collect();
+            let mut i = 0;
+            steps.retain(|_| { let keep = !drop.contains(&i); i += 1; keep });
+        }
+        let total = self.rows("steps").iter().filter(|r| canon::get(r, "plan_id").and_then(canon::as_i64) == Some(plan)).count() as i64;
+        if let Some(row) = self.table_mut("plans").iter_mut().find(|row| canon::get(row, "id").and_then(canon::as_i64) == Some(plan)) {
+            canon::insert(row, "updated", Value::Float(now_secs()));
+            canon::insert(row, "total_steps", Value::Int(total));
+            canon::insert(row, "current_step", Value::Int(total));
+        }
+        self.touch();
+        (plan, sid)
+    }
+
+    /// Receipts, newest first.
+    pub fn receipts(&self) -> Vec<&Value> {
+        let Some(plan) = self.receipt_plan() else { return Vec::new() };
+        let mut out: Vec<&Value> = self.rows("steps").into_iter().filter(|r| canon::get(r, "plan_id").and_then(canon::as_i64) == Some(plan)).collect();
+        out.reverse();
+        out
+    }
+
     pub fn add_constraint(&mut self, kind: &str, description: &str, context: &Value, plan_id: Option<i64>, step_id: Option<i64>) -> i64 {
         let id = self.next_id("constraint");
         self.table_mut("constraints").push(canon::obj(vec![

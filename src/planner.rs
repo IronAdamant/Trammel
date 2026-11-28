@@ -1018,7 +1018,7 @@ pub fn plan_and_execute(request: &Request, store_dir: Option<&Path>, test_cmd: O
     let cmd = test_cmd.map(|c| c.to_vec()).filter(|c| !c.is_empty()).unwrap_or_else(|| {
         analyze::default_test_cmd(&request.root, request.language.as_deref())
     });
-    let timeout = std::time::Duration::from_secs(config::load(&request.root).verify_timeout_s.unwrap_or(crate::harness::DEFAULT_TIMEOUT_S).min(crate::harness::MAX_JOB_TIMEOUT_S));
+    let timeout = std::time::Duration::from_secs(config::load(&request.root).verify_timeout_s.unwrap_or(crate::harness::DEFAULT_TIMEOUT_S).min(crate::harness::MAX_TIMEOUT_S));
     let mut outcomes = Vec::with_capacity(beams.len());
     std::thread::scope(|scope| {
         let mut joins = Vec::new();

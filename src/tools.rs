@@ -15,7 +15,7 @@ use std::time::Duration;
 pub const PRIMARY: &[&str] = &[
     "start_plan", "decompose", "get_plan", "complete_plan", "verify_step", "get_recipe",
     "save_recipe", "status", "resume", "export_plan", "get_constraints", "add_constraint",
-    "add_note", "job_status", "cancel_job",
+    "add_note", "job_status", "cancel_job", "find_receipt",
 ];
 
 pub fn all_names() -> Vec<&'static str> {
@@ -26,7 +26,7 @@ pub fn all_names() -> Vec<&'static str> {
         "get_recipe", "list_recipes", "prune_recipes", "validate_recipes", "list_strategies",
         "add_constraint", "get_constraints", "deactivate_constraint", "failure_history", "add_note",
         "resolve_failure", "status", "estimate", "usage_stats", "history", "list_plans",
-        "prune_plans", "job_status", "cancel_job",
+        "prune_plans", "job_status", "cancel_job", "find_receipt",
     ];
     names.sort();
     names
@@ -51,7 +51,7 @@ pub fn call(name: &str, args: &Value, cwd: &Path, store_override: Option<&Path>,
         }
     }
     // verify_plan reads the plan, so it needs the store.
-    let needs_store = !matches!(name, "decompose" | "explore" | "estimate" | "list_strategies" | "verify_step" | "job_status" | "cancel_job");
+    let needs_store = !matches!(name, "decompose" | "explore" | "estimate" | "list_strategies" | "verify_step" | "job_status" | "cancel_job" | "find_receipt");
     let mut store = if needs_store { Some(Store::open(&store_path).map_err(|e| Failure::new("store", e, "Check that the store directory is writable"))?) } else { None };
     if telemetry {
         if let Some(store) = store.as_mut() { store.log_usage(name, ""); }
@@ -220,10 +220,12 @@ fn dispatch(name: &str, args: &Value, root: &Path, store: Option<&mut Store>, st
         "verify_step" => verify_step(args, root, store_path, None),
         "job_status" => {
             let id = required_str(args, "job_id")?;
-            let wait = crate::canon::get(args, "wait_s").and_then(crate::canon::as_f64).unwrap_or(0.0);
+            // Default: wait until the job ends (C6). `wait_s` is the 4.x name.
+            let wait = crate::canon::get(args, "waitSeconds").or_else(|| crate::canon::get(args, "wait_s")).and_then(crate::canon::as_f64).unwrap_or(crate::jobs::MAX_WAIT_S);
             Ok(crate::jobs::status(&id, wait))
         }
         "cancel_job" => Ok(crate::jobs::cancel(&required_str(args, "job_id")?)),
+        "find_receipt" => find_receipt(args, root, store_path),
         "verify_plan" => verify_plan(args, root, store_path, store.unwrap()),
         "export_plan" => export_plan(args, store.unwrap()),
         other => Err(Failure::new("unknown_tool", format!("unknown tool {other}"), "Call tools/list")),
@@ -398,7 +400,7 @@ fn complete(args: &Value, root: &Path, store_path: &Path, store: &mut Store) -> 
                 ("hint", Value::string("The tests failed, so the plan is still open and no note was added. Fix the failure and call complete_plan with verify: true again")),
             ]));
         }
-        verified = Some(pick(&reply, &["success", "source", "commit", "ref", "elapsed_s", "cached", "left_behind"]));
+        verified = Some(pick(&reply, &["success", "source", "commit", "ref", "elapsed_s", "status", "summary", "stored", "receipt", "evidence", "left_behind"]));
     }
     let note = crate::canon::get(args, "note").and_then(crate::canon::as_str).filter(|t| !t.trim().is_empty()).map(|text| {
         store.add_note(id, text, crate::canon::get(args, "agent_id").and_then(crate::canon::as_str), None)
@@ -414,20 +416,25 @@ fn complete(args: &Value, root: &Path, store_path: &Path, store: &mut Store) -> 
 }
 
 /// The verify time limit: `timeout_s`, else `verify_timeout_s` from the
-/// project config, else 300 s, capped at 600 s for a call that waits and
-/// 3600 s for a background job. The second value explains a cap.
-fn verify_timeout(args: &Value, root: &Path, background: bool) -> (Duration, Option<String>) {
+/// project config, else 300 s, capped at six hours. The second value
+/// explains a cap.
+fn verify_timeout(args: &Value, root: &Path) -> (Duration, Option<String>) {
     let asked = crate::canon::get(args, "timeout_s").and_then(crate::canon::as_f64)
         .or_else(|| config::load(root).verify_timeout_s.map(|s| s as f64))
         .unwrap_or(harness::DEFAULT_TIMEOUT_S as f64);
-    let max = if background { harness::MAX_JOB_TIMEOUT_S } else { harness::MAX_SYNC_TIMEOUT_S };
+    let max = harness::MAX_TIMEOUT_S;
     let secs = asked.round().clamp(1.0, max as f64) as u64;
-    let note = (asked > max as f64).then(|| if background {
-        format!("timeout_s {asked} was capped at {max} for a background job")
-    } else {
-        format!("timeout_s {asked} was capped at {max} for a call that waits; pass background: true for up to {}", harness::MAX_JOB_TIMEOUT_S)
-    });
+    let note = (asked > max as f64).then(|| format!("timeout_s {asked} was capped at {max} (six hours)"));
     (Duration::from_secs(secs), note)
+}
+
+/// What a run is keyed by: the exact tree, the command and the environment.
+struct Identity {
+    tree: crate::receipts::Tree,
+    command: String,
+    env: String,
+    env_names: Vec<String>,
+    key: String,
 }
 
 fn verify_step(args: &Value, fallback: &Path, store_path: &Path, held: Option<&mut Store>) -> Result<Value, Failure> {
@@ -435,9 +442,13 @@ fn verify_step(args: &Value, fallback: &Path, store_path: &Path, held: Option<&m
     let edits = edits_of(args)?;
     let full = crate::canon::get(args, "full_output").and_then(crate::canon::as_bool).unwrap_or(false);
     let background = crate::canon::get(args, "background").and_then(crate::canon::as_bool).unwrap_or(false);
+    // C6: block until the run ends, unless the caller asks for an early
+    // return (waitSeconds, or background: true for waitSeconds 0).
+    let wait_s = if background { Some(0.0) } else { crate::canon::get(args, "waitSeconds").and_then(crate::canon::as_f64).map(|s| s.max(0.0)) };
     if background && !crate::jobs::enabled() {
         return Err(Failure::new("background_unavailable", "background jobs need the MCP server; this process exits after one call", "Drop background (the CLI waits for the result), or call verify_step through trammel mcp"));
     }
+    let wait_s = wait_s.filter(|_| crate::jobs::enabled());
     let git_ref = match crate::canon::get(args, "ref") {
         None | Some(Value::Null) => None,
         Some(Value::String(name)) => Some(name.clone()),
@@ -471,57 +482,250 @@ fn verify_step(args: &Value, fallback: &Path, store_path: &Path, held: Option<&m
             _ => analyze::default_test_cmd(&root, crate::canon::get(args, "language").and_then(crate::canon::as_str)),
         }
     };
-    let (timeout, note) = verify_timeout(args, &root, background);
+    let (timeout, note) = verify_timeout(args, &root);
     let rerun = crate::canon::get(args, "rerun").and_then(crate::canon::as_bool).unwrap_or(false);
     let mut request = VerifyRequest { edits, full_output: full, git_ref, ..VerifyRequest::new(root, test_cmd, timeout) };
-    // The same command passed on these same files before: answer with that
-    // run (see `verifycache`). A bad ref is left for `prepare` to report.
-    let probe = if request.test_cmd.is_empty() || !harness::preflight_ok(&request.edits) { None } else {
-        let commit = match &request.git_ref {
-            Some(name) => crate::gitref::resolve(&request.root, name).ok(),
+    // The receipt key. A bad ref is left for `prepare` to report.
+    let identity = if request.test_cmd.is_empty() || !harness::preflight_ok(&request.edits) { None } else {
+        let commit = request.git_ref.as_ref().map(|name| crate::gitref::resolve(&request.root, name).ok());
+        match commit {
+            Some(None) => None,
+            commit => {
+                let tree = crate::receipts::tree(&request.root, commit.flatten().as_deref(), &request.edits);
+                let command = request.test_cmd.join(" ");
+                let (env, env_names) = crate::receipts::environment();
+                let key = crate::receipts::key(&tree, &command, &env);
+                Some(Identity { tree, command, env, env_names, key })
+            }
+        }
+    };
+    // The same command on the same tree in the same environment ran before:
+    // answer from its receipt.
+    if let (false, Some(identity)) = (rerun, &identity) {
+        let found = match held.as_deref_mut() {
+            Some(store) => stored_answer(store, identity, &request.root, store_path),
+            None if store_path.join("store").is_file() => Store::open_shared(store_path).ok().and_then(|store| stored_answer(&store, identity, &request.root, store_path)),
             None => None,
         };
-        if request.git_ref.is_some() && commit.is_none() { None } else { crate::verifycache::probe(&request.root, &request.test_cmd, &request.edits, full, commit.as_deref()) }
-    };
-    let cached = if rerun { None } else { probe.as_ref().and_then(|p| crate::verifycache::lookup(p, &request.root)) };
+        if let Some(mut reply) = found {
+            if let Some((plan, step)) = link { settle(held, store_path, Some((plan, step)), None, &mut reply, &request); }
+            if let Some(note) = note { crate::canon::insert(&mut reply, "timeout_note", Value::string(note)); }
+            return Ok(reply);
+        }
+    }
     let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-    if background {
+    if wait_s.is_some() {
         if !crate::jobs::has_room() { return Err(too_many_jobs(format!("{} verify jobs are already running", crate::jobs::MAX_RUNNING))); }
         request.cancel = Some(std::sync::Arc::clone(&cancel));
     }
-    if let Some(mut verdict) = cached {
-        // A background call still gets a job, finished at once.
-        let mut reply = if background {
-            let store_path = store_path.to_path_buf();
-            crate::jobs::start(timeout.as_secs(), cancel, move || {
-                if let Some((plan, step)) = link { record_on_step(None, &store_path, plan, step, &mut verdict, &request); }
-                verdict
-            }).map_err(too_many_jobs)?
-        } else {
-            if let Some((plan, step)) = link { record_on_step(held, store_path, plan, step, &mut verdict, &request); }
-            verdict
-        };
-        if let Some(note) = note { crate::canon::insert(&mut reply, "timeout_note", Value::string(note)); }
-        return Ok(reply);
-    }
-    // The copy is made here, also for a background run, so a bad ref or a
-    // copy too deep for Windows is an error now rather than a job result.
+    // The copy is made here, also for a job, so a bad ref or a copy too deep
+    // for Windows is an error now rather than a job result.
     let stage = harness::prepare(&request).map_err(|r| Failure::new(r.code, r.message, r.hint))?;
-    let mut reply = if background {
-        let store_path = store_path.to_path_buf();
-        crate::jobs::start(timeout.as_secs(), cancel, move || {
+    let mut reply = match wait_s {
+        Some(wait) => {
+            let store_path = store_path.to_path_buf();
+            let label = identity.as_ref().map(|i| i.tree.label.clone()).unwrap_or_else(|| "the working tree".into());
+            let started = crate::jobs::start(timeout.as_secs(), &request.test_cmd.join(" "), &label, cancel, move || {
+                let mut verdict = harness::finish(stage, &request);
+                settle(None, &store_path, link, identity.as_ref(), &mut verdict, &request);
+                verdict
+            }).map_err(too_many_jobs)?;
+            let id = crate::canon::get(&started, "job_id").and_then(crate::canon::as_str).unwrap_or("").to_string();
+            if wait > 0.0 { crate::jobs::answer(&id, wait).unwrap_or(started) } else { started }
+        }
+        None => {
             let mut verdict = harness::finish(stage, &request);
-            if let Some(probe) = &probe { crate::verifycache::remember(probe, &verdict); }
-            if let Some((plan, step)) = link { record_on_step(None, &store_path, plan, step, &mut verdict, &request); }
+            settle(held, store_path, link, identity.as_ref(), &mut verdict, &request);
             verdict
-        }).map_err(too_many_jobs)?
-    } else {
-        let mut verdict = harness::finish(stage, &request);
-        if let Some(probe) = &probe { crate::verifycache::remember(probe, &verdict); }
-        if let Some((plan, step)) = link { record_on_step(held, store_path, plan, step, &mut verdict, &request); }
-        verdict
+        }
     };
     if let Some(note) = note { crate::canon::insert(&mut reply, "timeout_note", Value::string(note)); }
+    Ok(reply)
+}
+
+/// The newest receipt with this key, as a reply, when it is an answer worth
+/// giving again: a pass or a failure of the tests, not a timeout.
+fn stored_answer(store: &Store, identity: &Identity, root: &Path, store_path: &Path) -> Option<Value> {
+    let text = |v: &Value, k: &str| crate::canon::get(v, k).and_then(crate::canon::as_str).map(str::to_string);
+    let row = store.receipts().into_iter().find(|row| crate::canon::get(row, "receipt").and_then(|r| text(r, "key")).as_deref() == Some(identity.key.as_str()))?;
+    let receipt = crate::canon::get(row, "receipt")?;
+    if crate::canon::get(receipt, "timed_out").and_then(crate::canon::as_bool) == Some(true) { return None; }
+    let verification = crate::canon::get(row, "verification")?;
+    let passed = crate::canon::get(verification, "passed").and_then(crate::canon::as_bool) == Some(true);
+    let at = crate::canon::get(verification, "at").and_then(crate::canon::as_f64).unwrap_or(0.0);
+    let plan = crate::canon::get(row, "plan_id").and_then(crate::canon::as_i64)?;
+    let step = crate::canon::get(row, "id").and_then(crate::canon::as_i64)?;
+    let when = format!("{} ({} ago)", crate::receipts::utc(at), crate::receipts::age(crate::receipts::now() - at));
+    let original = text(receipt, "summary").unwrap_or_default();
+    let mut reply = crate::canon::obj(vec![
+        ("success", Value::Bool(passed)),
+        ("status", Value::string(if passed { "completed" } else { "failed" })),
+        ("summary", Value::string(format!("Stored answer, not run again (ran {when}): {original}. rerun: true runs it again"))),
+        ("source", crate::canon::get(verification, "source").cloned().unwrap_or(Value::string("working_tree"))),
+    ]);
+    for key in ["commit", "ref", "elapsed_s"] {
+        if let Some(v) = crate::canon::get(verification, key) { crate::canon::insert(&mut reply, key, v.clone()); }
+    }
+    if let Some(tests) = crate::canon::get(receipt, "failed_tests") { crate::canon::insert(&mut reply, "failed_tests", tests.clone()); }
+    crate::canon::insert(&mut reply, "receipt", receipt_ref(plan, step, &identity.tree.label, at));
+    crate::canon::insert(&mut reply, "evidence", Value::string(crate::receipts::evidence(root, store_path, plan, step)));
+    crate::canon::insert(&mut reply, "stored", crate::canon::obj(vec![
+        ("at", Value::Float(at)),
+        ("ran", Value::string(when)),
+        ("note", Value::string("The same command ran on this exact tree in this environment, so this is that run's outcome. Pass rerun: true to run it again (for a flaky test, or a change the tree cannot show, such as an installed tool).")),
+    ]));
+    Some(reply)
+}
+
+fn receipt_ref(plan: i64, step: i64, label: &str, at: f64) -> Value {
+    crate::canon::obj(vec![
+        ("id", Value::Int(step)),
+        ("plan_id", Value::Int(plan)),
+        ("tree", Value::string(label)),
+        ("at", Value::Float(at)),
+    ])
+}
+
+/// After a run: give the reply its `status` and `summary`, keep a receipt
+/// (a run that was cancelled or never started keeps none), and store the
+/// outcome on the plan step when linked. One store write for both.
+fn settle(held: Option<&mut Store>, store_path: &Path, link: Option<(i64, i64)>, identity: Option<&Identity>, reply: &mut Value, request: &VerifyRequest) {
+    let command = request.test_cmd.join(" ");
+    let fresh = identity.is_some() && crate::canon::get(reply, "stored").is_none();
+    if fresh {
+        let label = identity.map(|i| i.tree.label.as_str()).unwrap_or("the working tree");
+        crate::canon::insert(reply, "status", Value::string(crate::receipts::status_of(reply)));
+        crate::canon::insert(reply, "summary", Value::string(crate::receipts::summary(reply, &command, label)));
+    } else if crate::canon::get(reply, "status").is_none() {
+        crate::canon::insert(reply, "status", Value::string(crate::receipts::status_of(reply)));
+        crate::canon::insert(reply, "summary", Value::string(crate::receipts::summary(reply, &command, "the working tree")));
+    }
+    let ran = crate::canon::get(reply, "refused").is_none() && crate::canon::get(reply, "cancelled").and_then(crate::canon::as_bool) != Some(true) && crate::canon::get(reply, "copy").is_some();
+    let keep = identity.filter(|_| fresh && ran);
+    if keep.is_none() && link.is_none() { return; }
+    let record = verification_record(reply, request, keep.and_then(|i| i.tree.commit.clone()));
+    let work = |store: &mut Store, reply: &mut Value| {
+        if let Some(identity) = keep {
+            let mut receipt = crate::canon::obj(vec![
+                ("key", Value::string(identity.key.clone())),
+                ("tree", Value::string(identity.tree.id.clone())),
+                ("label", Value::string(identity.tree.label.clone())),
+                ("command", Value::string(identity.command.clone())),
+                ("env", Value::string(identity.env.clone())),
+                ("env_vars", Value::Array(identity.env_names.iter().cloned().map(Value::String).collect())),
+                ("head", identity.tree.head.clone().map(Value::String).unwrap_or(Value::Null)),
+                ("dirty", identity.tree.dirty.clone().map(Value::String).unwrap_or(Value::Null)),
+                ("summary", crate::canon::get(reply, "summary").cloned().unwrap_or(Value::string(""))),
+            ]);
+            if crate::canon::get(reply, "timed_out").and_then(crate::canon::as_bool) == Some(true) { crate::canon::insert(&mut receipt, "timed_out", Value::Bool(true)); }
+            if let Some(tests) = crate::canon::get(reply, "failed_tests") { crate::canon::insert(&mut receipt, "failed_tests", tests.clone()); }
+            let passed = crate::canon::get(&record, "passed").and_then(crate::canon::as_bool) == Some(true);
+            let description = format!("{} {} on {}", if passed { "PASS" } else { "FAIL" }, identity.command, identity.tree.label);
+            let at = crate::canon::get(&record, "at").and_then(crate::canon::as_f64).unwrap_or(0.0);
+            let (plan, step) = store.add_receipt(&description, receipt, record.clone());
+            crate::canon::insert(reply, "receipt", receipt_ref(plan, step, &identity.tree.label, at));
+            crate::canon::insert(reply, "evidence", Value::string(crate::receipts::evidence(&request.root, store_path, plan, step)));
+        }
+        if let Some((plan, step)) = link {
+            match store.record_verification(plan, step, record.clone()) {
+                Some(status) => crate::canon::insert(reply, "recorded", crate::canon::obj(vec![("plan_id", Value::Int(plan)), ("step_id", Value::Int(step)), ("status", Value::string(status))])),
+                None => crate::canon::insert(reply, "record_error", Value::string(format!("step {step} of plan {plan} is gone; the outcome was not stored"))),
+            }
+        }
+    };
+    match held {
+        Some(store) => work(store, reply),
+        None => match Store::open(store_path) {
+            Ok(mut store) => {
+                work(&mut store, reply);
+                if let Err(err) = store.save() { crate::canon::insert(reply, "record_error", Value::string(format!("the outcome was not stored: {err}"))); }
+            }
+            Err(err) => crate::canon::insert(reply, "record_error", Value::string(format!("the outcome was not stored: {err}"))),
+        },
+    }
+}
+
+/// find_receipt: did this command pass on this tree? Read-only: it runs
+/// nothing and changes nothing.
+fn find_receipt(args: &Value, fallback: &Path, store_path: &Path) -> Result<Value, Failure> {
+    let root = arg_path(args, "project_root").unwrap_or_else(|| fallback.to_path_buf());
+    let limit = crate::canon::get(args, "limit").and_then(crate::canon::as_i64).unwrap_or(5).clamp(1, 50) as usize;
+    let command = match crate::canon::get(args, "test_cmd") {
+        Some(Value::Array(items)) => Some(items.iter().filter_map(crate::canon::as_str).collect::<Vec<_>>().join(" ")),
+        Some(Value::String(text)) => Some(config::split_cmd(text).join(" ")),
+        _ => None,
+    }.filter(|c| !c.is_empty());
+    let wanted_id = crate::canon::get(args, "receipt_id").and_then(crate::canon::as_i64);
+    let git_ref = crate::canon::get(args, "ref").and_then(crate::canon::as_str).map(str::to_string);
+    let tree = if wanted_id.is_some() { None } else {
+        let commit = match &git_ref {
+            Some(name) => Some(crate::gitref::resolve(&root, name).map_err(|message| Failure::new("bad_ref", message, "Pass ref as a branch, tag or commit id of the project's repository, or leave it out to ask about the working tree as it is now"))?),
+            None => None,
+        };
+        Some(crate::receipts::tree(&root, commit.as_deref(), &[]))
+    };
+    let store = if store_path.join("store").is_file() { Some(Store::open_shared(store_path).map_err(|e| Failure::new("store", e, "Check that the store directory is readable"))?) } else { None };
+    let (env, _) = crate::receipts::environment();
+    let text = |v: &Value, k: &str| crate::canon::get(v, k).and_then(crate::canon::as_str).map(str::to_string);
+    let rows: Vec<Value> = store.as_ref().map(|s| s.receipts().into_iter().cloned().collect()).unwrap_or_default();
+    let hits: Vec<&Value> = rows.iter().filter(|row| {
+        let Some(receipt) = crate::canon::get(row, "receipt") else { return false };
+        if let Some(id) = wanted_id { return crate::canon::get(row, "id").and_then(crate::canon::as_i64) == Some(id); }
+        let same_tree = tree.as_ref().map(|t| text(receipt, "tree").as_deref() == Some(t.id.as_str())).unwrap_or(true);
+        same_tree && command.as_ref().map(|c| text(receipt, "command").as_deref() == Some(c.as_str())).unwrap_or(true)
+    }).take(limit).collect();
+    let now = crate::receipts::now();
+    let listed: Vec<Value> = hits.iter().map(|row| {
+        let receipt = crate::canon::get(row, "receipt").unwrap();
+        let verification = crate::canon::get(row, "verification").cloned().unwrap_or(Value::Object(vec![]));
+        let at = crate::canon::get(&verification, "at").and_then(crate::canon::as_f64).unwrap_or(0.0);
+        let plan = crate::canon::get(row, "plan_id").and_then(crate::canon::as_i64).unwrap_or(0);
+        let step = crate::canon::get(row, "id").and_then(crate::canon::as_i64).unwrap_or(0);
+        let mut out = crate::canon::obj(vec![
+            ("receipt_id", Value::Int(step)),
+            ("passed", Value::Bool(crate::canon::get(&verification, "passed").and_then(crate::canon::as_bool) == Some(true))),
+            ("command", Value::string(text(receipt, "command").unwrap_or_default())),
+            ("tree", Value::string(text(receipt, "label").unwrap_or_default())),
+            ("ran", Value::string(format!("{} ({} ago)", crate::receipts::utc(at), crate::receipts::age(now - at)))),
+            ("same_environment", Value::Bool(text(receipt, "env").as_deref() == Some(env.as_str()))),
+            ("evidence", Value::string(crate::receipts::evidence(&root, store_path, plan, step))),
+        ]);
+        for key in ["commit", "elapsed_s", "excerpt"] {
+            if let Some(v) = crate::canon::get(&verification, key) { crate::canon::insert(&mut out, key, v.clone()); }
+        }
+        if crate::canon::get(receipt, "timed_out").and_then(crate::canon::as_bool) == Some(true) { crate::canon::insert(&mut out, "timed_out", Value::Bool(true)); }
+        out
+    }).collect();
+    let asked = command.as_ref().map(|c| format!("`{c}`")).unwrap_or_else(|| "any command".into());
+    let place = match (&tree, wanted_id) {
+        (_, Some(id)) => format!("receipt {id}"),
+        (Some(t), None) => t.label.clone(),
+        (None, None) => String::new(),
+    };
+    let mut reply = crate::canon::obj(vec![("found", Value::Int(listed.len() as i64))]);
+    match listed.first() {
+        Some(first) => {
+            let passed = crate::canon::get(first, "passed").and_then(crate::canon::as_bool) == Some(true);
+            let summary = format!("{} {} on {}, ran {}",
+                if passed { "PASS" } else { "FAIL" },
+                text(first, "command").map(|c| format!("`{c}`")).unwrap_or_default(),
+                text(first, "tree").unwrap_or_default(),
+                text(first, "ran").unwrap_or_default());
+            crate::canon::insert(&mut reply, "summary", Value::string(summary));
+            crate::canon::insert(&mut reply, "receipts", Value::Array(listed));
+        }
+        None => {
+            crate::canon::insert(&mut reply, "summary", Value::string(format!("No receipt for {asked} on {place}: it has not been run there (by verify_step)")));
+            crate::canon::insert(&mut reply, "receipts", Value::Array(vec![]));
+            if wanted_id.is_none() {
+                let mut call = vec![];
+                if let Some(name) = &git_ref { call.push(format!("ref: {name:?}")); }
+                if let Some(c) = &command { call.push(format!("test_cmd: {c:?}")); }
+                let with = if call.is_empty() { String::new() } else { format!(" with {}", call.join(", ")) };
+                crate::canon::insert(&mut reply, "next", Value::string(format!("Call verify_step{with} to run it on a clean copy and keep a receipt")));
+            }
+        }
+    }
     Ok(reply)
 }
 
@@ -549,12 +753,13 @@ const STEP_EXCERPT: usize = 300;
 
 /// What a plan step keeps of a verify_step run: passed or not, the command,
 /// what was verified (working tree or commit), when, and for a failure a
-/// short excerpt.
-fn verification_record(reply: &Value, request: &VerifyRequest) -> Value {
+/// short excerpt. `exact` is the commit a working tree with no change
+/// against HEAD is; a stored answer keeps the time it ran.
+fn verification_record(reply: &Value, request: &VerifyRequest, exact: Option<String>) -> Value {
     let passed = crate::canon::get(reply, "success").and_then(crate::canon::as_bool) == Some(true);
-    let commit = crate::canon::get(reply, "commit").cloned();
-    let source = if commit.is_some() || request.git_ref.is_some() { "commit" } else { "working_tree" };
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0);
+    let commit = crate::canon::get(reply, "commit").cloned().or(exact.map(Value::String));
+    let source = if request.git_ref.is_some() { "commit" } else { "working_tree" };
+    let now = crate::canon::get(reply, "stored").and_then(|s| crate::canon::get(s, "at")).and_then(crate::canon::as_f64).unwrap_or_else(crate::receipts::now);
     let mut out = crate::canon::obj(vec![
         ("passed", Value::Bool(passed)),
         ("command", Value::string(request.test_cmd.join(" "))),
@@ -565,7 +770,7 @@ fn verification_record(reply: &Value, request: &VerifyRequest) -> Value {
     if let Some(name) = &request.git_ref { crate::canon::insert(&mut out, "ref", Value::string(name.clone())); }
     if let Some(elapsed) = crate::canon::get(reply, "elapsed_s") { crate::canon::insert(&mut out, "elapsed_s", elapsed.clone()); }
     if !passed { crate::canon::insert(&mut out, "excerpt", Value::string(failure_excerpt(reply))); }
-    if crate::canon::get(reply, "cached").is_some() { crate::canon::insert(&mut out, "cached", Value::Bool(true)); }
+    if crate::canon::get(reply, "stored").is_some() { crate::canon::insert(&mut out, "stored", Value::Bool(true)); }
     out
 }
 
@@ -592,24 +797,6 @@ fn failure_excerpt(reply: &Value) -> String {
     crate::testfail::summary(&format!("{}\n{}", text("output"), text("trace")), STEP_EXCERPT)
 }
 
-/// Store the run on the plan step and say so in the reply (`recorded`, with
-/// the step's status: a pass marks it passed), or say why it could not be
-/// stored (`record_error`).
-fn record_on_step(held: Option<&mut Store>, store_path: &Path, plan: i64, step: i64, reply: &mut Value, request: &VerifyRequest) {
-    let record = verification_record(reply, request);
-    let stored = match held {
-        Some(store) => Ok(store.record_verification(plan, step, record)),
-        None => Store::open(store_path).and_then(|mut store| {
-            let ok = store.record_verification(plan, step, record);
-            store.save().map(|_| ok)
-        }),
-    };
-    match stored {
-        Ok(Some(status)) => crate::canon::insert(reply, "recorded", crate::canon::obj(vec![("plan_id", Value::Int(plan)), ("step_id", Value::Int(step)), ("status", Value::string(status))])),
-        Ok(None) => crate::canon::insert(reply, "record_error", Value::string(format!("step {step} of plan {plan} is gone; the outcome was not stored"))),
-        Err(err) => crate::canon::insert(reply, "record_error", Value::string(format!("the outcome was not stored: {err}"))),
-    }
-}
 
 /// resume: the first step without a passing verify_step (and not passed or
 /// skipped), so a later session knows where to pick up.
@@ -630,14 +817,14 @@ fn point_at_next(reply: &mut Value, plan: &Value) {
 }
 
 /// verify_step for each step with content, in order. The whole call stays
-/// within 600 s: each step gets what is left of that budget at most.
+/// within six hours: each step gets what is left of that budget at most.
 fn verify_plan(args: &Value, fallback: &Path, store_path: &Path, store: &mut Store) -> Result<Value, Failure> {
     let id = required_i64(args, "plan_id")?;
     let plan = store.get_plan(id).ok_or_else(|| Failure::new("plan_not_found", format!("plan {id} was not found"), "Call list_plans for valid plan ids"))?;
     let steps = crate::canon::get(&plan, "steps").and_then(crate::canon::as_array).map(|items| items.to_vec()).unwrap_or_default();
     let root = arg_path(args, "project_root").unwrap_or_else(|| fallback.to_path_buf());
-    let (per_step, _) = verify_timeout(args, &root, false);
-    let budget = Duration::from_secs(harness::MAX_SYNC_TIMEOUT_S);
+    let (per_step, _) = verify_timeout(args, &root);
+    let budget = Duration::from_secs(harness::MAX_TIMEOUT_S);
     let started = std::time::Instant::now();
     let mut completed = 0i64;
     for step in &steps {
@@ -650,7 +837,7 @@ fn verify_plan(args: &Value, fallback: &Path, store_path: &Path, store: &mut Sto
                     ("success", Value::Bool(false)),
                     ("timed_out", Value::Bool(true)),
                     ("steps_completed", Value::Int(completed)),
-                    ("hint", Value::string(format!("verify_plan stops after {}s in one call. Run verify_step for the remaining steps, with background: true for long test runs", harness::MAX_SYNC_TIMEOUT_S))),
+                    ("hint", Value::string(format!("verify_plan stops after {}s in one call. Run verify_step for the remaining steps", harness::MAX_TIMEOUT_S))),
                 ]));
             }
             let mut one = args.clone();
@@ -770,13 +957,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn rust_surface_is_35_tools_including_verify_plan_and_jobs() {
+    fn rust_surface_is_36_tools_including_verify_plan_jobs_and_receipts() {
         let names = all_names();
-        assert_eq!(names.len(), 35, "{names:?}");
+        assert_eq!(names.len(), 36, "{names:?}");
         assert!(names.contains(&"verify_plan"));
         assert!(!names.contains(&"record_step"));
         assert!(!names.contains(&"create_plan"));
-        assert_eq!(PRIMARY.len(), 15);
+        assert_eq!(PRIMARY.len(), 16);
+        assert!(PRIMARY.contains(&"find_receipt"), "a reviewer looks a receipt up from the default surface");
         assert!(PRIMARY.contains(&"job_status") && PRIMARY.contains(&"cancel_job"), "a background verify needs its poll on the default surface");
         assert!(names.windows(2).all(|pair| pair[0] < pair[1]));
     }
@@ -868,21 +1056,21 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let none = crate::canon::obj(vec![]);
-        assert_eq!(verify_timeout(&none, &dir, false), (Duration::from_secs(harness::DEFAULT_TIMEOUT_S), None));
-        std::fs::write(dir.join(".trammel.json"), r#"{"verify_timeout_s": 900}"#).unwrap();
-        let (secs, note) = verify_timeout(&none, &dir, false);
-        assert_eq!(secs, Duration::from_secs(600));
-        assert!(note.unwrap().contains("background: true"));
-        assert_eq!(verify_timeout(&none, &dir, true), (Duration::from_secs(900), None));
+        assert_eq!(verify_timeout(&none, &dir), (Duration::from_secs(harness::DEFAULT_TIMEOUT_S), None));
+        // A call that waits may run as long as a job: a gate build takes an hour.
+        std::fs::write(dir.join(".trammel.json"), r#"{"verify_timeout_s": 5400}"#).unwrap();
+        assert_eq!(verify_timeout(&none, &dir), (Duration::from_secs(5400), None));
+        std::fs::write(dir.join(".trammel.json"), r#"{"verify_timeout_s": 90000}"#).unwrap();
+        let (secs, note) = verify_timeout(&none, &dir);
+        assert_eq!(secs, Duration::from_secs(harness::MAX_TIMEOUT_S));
+        assert!(note.unwrap().contains("six hours"));
         let asked = crate::canon::obj(vec![("timeout_s", Value::Int(45))]);
-        assert_eq!(verify_timeout(&asked, &dir, false).0, Duration::from_secs(45));
-        let huge = crate::canon::obj(vec![("timeout_s", Value::Int(99_999))]);
-        assert_eq!(verify_timeout(&huge, &dir, true).0, Duration::from_secs(harness::MAX_JOB_TIMEOUT_S));
+        assert_eq!(verify_timeout(&asked, &dir).0, Duration::from_secs(45));
         // The reply carries the limit it ran with, and the note when capped.
         let root = ("project_root", Value::string(dir.display().to_string()));
         let cmd = ("test_cmd", Value::Array(harness::no_op_cmd().into_iter().map(Value::String).collect()));
-        let reply = call("verify_step", &crate::canon::obj(vec![root.clone(), cmd.clone()]), &dir, None, false).unwrap();
-        assert_eq!(crate::canon::get(&reply, "timeout_s").and_then(crate::canon::as_i64), Some(600));
+        let reply = call("verify_step", &crate::canon::obj(vec![root.clone(), cmd.clone()]), &dir, Some(&dir.join(".trammel")), false).unwrap();
+        assert_eq!(crate::canon::get(&reply, "timeout_s").and_then(crate::canon::as_i64), Some(harness::MAX_TIMEOUT_S as i64));
         assert!(crate::canon::get(&reply, "timeout_note").is_some());
         // An edit whose content is not text is refused, not written empty.
         let bad = crate::canon::obj(vec![root.clone(), cmd.clone(), ("edits", Value::Array(vec![crate::canon::obj(vec![("path", Value::string("a.rs")), ("content", crate::canon::obj(vec![("value", Value::string("fn main() {}"))]))])]))]);
@@ -946,7 +1134,23 @@ pub fn surface(name: &str) -> &'static str {
 }
 
 pub fn hints(name: &str) -> (bool, bool, bool, bool) {
-    let read_only = matches!(name, "job_status" | "decompose" | "explore" | "get_plan" | "resume" | "get_recipe" | "list_recipes" | "list_strategies" | "get_constraints" | "status" | "estimate" | "usage_stats" | "history" | "list_plans" | "failure_history" | "available_steps" | "export_plan" | "validate_recipes");
+    // Read-only means it changes nothing outside a rebuildable cache: not the
+    // store, not a file, and it runs no command. export_plan writes `path`;
+    // validate_recipes deletes recipes.
+    let read_only = matches!(name, "job_status" | "decompose" | "explore" | "get_plan" | "resume" | "get_recipe" | "list_recipes" | "list_strategies" | "get_constraints" | "status" | "estimate" | "usage_stats" | "history" | "list_plans" | "failure_history" | "available_steps" | "find_receipt");
     let _ = ProjectConfig::default();
     (read_only, !read_only, false, false)
+}
+
+#[cfg(test)]
+mod hint_tests {
+    #[test]
+    fn tools_that_write_or_run_are_not_marked_read_only() {
+        for name in ["export_plan", "validate_recipes", "verify_step", "verify_plan", "cancel_job", "start_plan", "add_note", "complete_plan", "prune_plans", "claim_step"] {
+            assert!(!super::hints(name).0, "{name} writes or runs something");
+        }
+        for name in ["get_plan", "resume", "status", "job_status", "find_receipt", "decompose"] {
+            assert!(super::hints(name).0, "{name} only reads");
+        }
+    }
 }

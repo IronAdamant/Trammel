@@ -15,7 +15,7 @@ use std::path::PathBuf;
 /// same thing in all of them (fields a revision lacks are ignored by clients).
 pub const PROTOCOLS: &[&str] = &["2026-07-28", "2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 
-const INSTRUCTIONS: &str = "Trammel plans multi-file changes in dependency order and keeps plans, constraints, failures and recipes in .trammel/ so later sessions and other agents can pick work up. Worth it when several files must change in order or work is handed between agents; for a one- or two-file edit, just edit. Name the files in the goal (or pass files) and the plan starts from them; files that do not exist yet become create steps. Loop: get_constraints and get_recipe, start_plan (its reply has each step's id), then per step verify_step with plan_id and step_id (tests run on a kept copy with its own build cache; the outcome is stored on the step and a pass marks it passed; an unchanged pass is returned from cache; background: true and job_status for long runs), then complete_plan with verify: true and note, which tests, leaves the handoff note and closes the plan in one call. Before a push, verify_step with ref: HEAD tests a clean checkout of the commit. To hand off mid-plan, add_note what you did and what is left; the next agent calls resume with the plan_id: it reads the notes and next_step, the first step without a passing verify. TRAMMEL_MCP_SURFACE=all adds claim_step, available_steps and record_steps for several agents on one plan.";
+pub(crate) const INSTRUCTIONS: &str = "Trammel answers two questions. Does this commit pass? Before a push, a merge or a hand-back, call verify_step with ref: \"HEAD\" (no ref tests the working tree as it is now); no plan is needed. It runs the tests in a clean copy, never in your tree, and keeps a receipt keyed by the exact tree, the command and the environment. Asked again for the same tree it answers at once from the receipt and says when it ran; rerun: true runs it again. Put the reply's evidence string in a claim. A reviewer calls find_receipt to see whether a suite passed on a commit, without running anything. A long run blocks until it ends (the host moves it to the background); pass waitSeconds for an early job_id, then call job_status once. In what order must several files change? start_plan saves a plan in dependency order with each step's id; verify_step with plan_id and step_id stores each outcome; complete_plan with verify: true and note closes it. To hand off mid-plan, add_note what is left. The next agent calls resume with the plan_id: it returns the notes and the next step. get_constraints lists rules earlier agents recorded. get_recipe returns a plan that worked for a similar goal. TRAMMEL_MCP_SURFACE=all adds claim_step, available_steps and record_steps for several agents on one plan.";
 
 pub fn serve(store: Option<PathBuf>) -> Result<(), String> {
     let stdin = io::stdin();
@@ -36,9 +36,17 @@ pub fn serve(store: Option<PathBuf>) -> Result<(), String> {
             std::process::exit(2);
         }
     };
+    // Each tool call runs on its own thread, so a verify that blocks for an
+    // hour, or a job_status that waits for one, does not hold up cancel_job
+    // or any other call. Replies are whole lines on a locked stdout.
+    let mut calls: Vec<std::thread::JoinHandle<()>> = Vec::new();
     loop {
         line.clear();
-        let n = reader.read_line(&mut line).map_err(|e| e.to_string())?;
+        calls.retain(|call| !call.is_finished());
+        let n = match reader.read_line(&mut line) {
+            Ok(n) => n,
+            Err(err) => { shut_down(calls); return Err(err.to_string()); }
+        };
         if n == 0 { break; }
         if line.trim().is_empty() { continue; }
         let message = match json::parse(line.trim()) {
@@ -55,16 +63,42 @@ pub fn serve(store: Option<PathBuf>) -> Result<(), String> {
             notify("notifications/tools/list_changed");
         }
         let switches = &live.switches;
+        let view = crate::present::View::from_env(switches);
         match method {
-            "initialize" => reply(id, initialize(&params, switches)),
-            "server/discover" => reply(id, discover(&surface, switches)),
-            "tools/list" => reply(id, crate::canon::obj(vec![("tools", Value::Array(catalogue(&surface, switches)))])),
-            "tools/call" => reply(id, tool_call(&params, store.as_deref(), telemetry, switches)),
+            "initialize" => reply(id, initialize(&params, switches, &view)),
+            "server/discover" => reply(id, discover(&surface, switches, &view)),
+            "tools/list" => reply(id, crate::canon::obj(vec![("tools", Value::Array(catalogue(&surface, switches, &view)))])),
+            "tools/call" if runs_long(&params) => {
+                let (switches, store) = (switches.clone(), store.clone());
+                calls.push(std::thread::spawn(move || reply(id, tool_call(&params, store.as_deref(), telemetry, &switches, &view))));
+            }
+            "tools/call" => reply(id, tool_call(&params, store.as_deref(), telemetry, switches, &view)),
             "ping" => reply(id, Value::Object(vec![])),
             _ => reply_err(id, -32601, "method not found"),
         }
     }
+    shut_down(calls);
     Ok(())
+}
+
+/// Calls that may wait for a test run: they get their own thread, so the
+/// server still answers job_status, cancel_job and everything else
+/// meanwhile. Other calls run in the order they arrive.
+fn runs_long(params: &Value) -> bool {
+    let name = crate::canon::get(params, "name").and_then(crate::canon::as_str).unwrap_or("");
+    let args = crate::canon::get(params, "arguments");
+    match name {
+        "verify_step" | "verify_plan" | "job_status" => true,
+        "complete_plan" => args.and_then(|a| crate::canon::get(a, "verify")).and_then(crate::canon::as_bool) == Some(true),
+        _ => false,
+    }
+}
+
+/// The client went away: stop every job and test command, so no process
+/// outlives the server, then let the calls in flight answer.
+fn shut_down(calls: Vec<std::thread::JoinHandle<()>>) {
+    crate::jobs::stop_all(std::time::Duration::from_secs(5));
+    for call in calls { let _ = call.join(); }
 }
 
 /// The tool groups in force: env vars (fixed for the session) plus the
@@ -115,7 +149,7 @@ impl LiveGroups {
     }
 }
 
-fn initialize(params: &Value, switches: &Switches) -> Value {
+fn initialize(params: &Value, switches: &Switches, view: &crate::present::View) -> Value {
     let requested = crate::canon::get(params, "protocolVersion").and_then(crate::canon::as_str).unwrap_or("2025-06-18");
     let version = if PROTOCOLS.contains(&requested) { requested } else { "2025-11-25" };
     crate::canon::obj(vec![
@@ -125,8 +159,8 @@ fn initialize(params: &Value, switches: &Switches) -> Value {
         ("instructions", Value::string(match switches.instruction_lines() {
             // Group lines only when a switch or an agent-tools block is in use,
             // so the default reply stays as it was.
-            Some(lines) => format!("{INSTRUCTIONS}\n{lines}"),
-            None => INSTRUCTIONS.to_string(),
+            Some(lines) => format!("{}\n{lines}", view.text(INSTRUCTIONS)),
+            None => view.text(INSTRUCTIONS),
         })),
     ])
 }
@@ -144,12 +178,12 @@ fn notify(method: &str) {
     let _ = io::stdout().flush();
 }
 
-fn discover(surface: &str, switches: &Switches) -> Value {
+fn discover(surface: &str, switches: &Switches, view: &crate::present::View) -> Value {
     crate::canon::obj(vec![
         ("protocolVersion", Value::string("2026-07-28")),
         ("serverInfo", server_info()),
         ("capabilities", capabilities(switches)),
-        ("tools", Value::Array(catalogue(surface, switches))),
+        ("tools", Value::Array(catalogue(surface, switches, view))),
     ])
 }
 
@@ -157,11 +191,15 @@ fn server_info() -> Value {
     crate::canon::obj(vec![("name", Value::string("trammel")), ("version", Value::string(crate::VERSION))])
 }
 
-fn catalogue(surface: &str, switches: &Switches) -> Vec<Value> {
+pub(crate) fn catalogue(surface: &str, switches: &Switches, view: &crate::present::View) -> Vec<Value> {
     tools::all_names()
         .into_iter()
         .filter(|name| switches.listed(name, surface == "all" || surface == "full" || tools::PRIMARY.contains(name)))
-        .map(tool_schema)
+        .map(|name| {
+            let mut schema = tool_schema(name);
+            view.value(&mut schema);
+            schema
+        })
         .collect()
 }
 
@@ -180,7 +218,7 @@ fn tool_schema(name: &str) -> Value {
     ])
 }
 
-fn tool_call(params: &Value, store: Option<&std::path::Path>, telemetry: bool, switches: &Switches) -> Value {
+pub(crate) fn tool_call(params: &Value, store: Option<&std::path::Path>, telemetry: bool, switches: &Switches, view: &crate::present::View) -> Value {
     let name = crate::canon::get(params, "name").and_then(crate::canon::as_str).unwrap_or("");
     let args = crate::canon::get(params, "arguments").cloned().unwrap_or(Value::Object(vec![]));
     if let Err(line) = switches.check_call(name) {
@@ -195,9 +233,14 @@ fn tool_call(params: &Value, store: Option<&std::path::Path>, telemetry: bool, s
                     crate::canon::insert(&mut value, "tool_group_warnings", Value::Array(switches.warnings().iter().cloned().map(Value::String).collect()));
                 }
             }
+            view.value(&mut value);
             content(value, false)
         }
-        Err(err) => content(err.value(), true),
+        Err(err) => {
+            let mut value = err.value();
+            view.value(&mut value);
+            content(value, true)
+        }
     }
 }
 
