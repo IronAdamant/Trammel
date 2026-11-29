@@ -10,7 +10,7 @@ Std-only planning binary for coding agents. Version 4.x (see Cargo.toml). JSON o
 - `npx -y @iron_adamant/trammel mcp` starts that same server. `trammel-mcp` still works.
 - Install with `npm i -g @iron_adamant/trammel` or `npx @iron_adamant/trammel`. The commands are `trammel` and `trammel-mcp`.
 
-The old Python version lives on the `python-legacy` branch.
+Older Python releases (3.x and before) are frozen and unsupported; they are not part of this repository.
 
 Contract: docs/LLM_CONTRACT.md
 Guide: AGENTS.md

@@ -1,6 +1,6 @@
 # Trammel agent guide
 
-Trammel 4.x is one std-only Rust binary (`trammel`, `trammel-mcp`) and the npm package `@iron_adamant/trammel`. `npx -y @iron_adamant/trammel mcp` starts the MCP server. The old Python version lives on the `python-legacy` branch. Do not tag or publish from a task branch.
+Trammel 4.x is one std-only Rust binary (`trammel`, `trammel-mcp`) and the npm package `@iron_adamant/trammel`. `npx -y @iron_adamant/trammel mcp` starts the MCP server. Older Python releases (3.x and before) are frozen and unsupported and are not part of this repository; nothing here fetches, installs, runs or compares against them. The recorded goldens and the tool's own tests are the reference for behaviour. Do not tag or publish from a task branch.
 
 ## Commands
 
@@ -13,7 +13,7 @@ cargo run --example check_no_todos
 cargo run --example check_syntax_core
 ```
 
-Those checks are std-only Rust in `examples/`, run from the repo root. No Python is needed to build, test, or check the repo. The migrate tests read `tests/fixtures/trammel-3.15.3.db`, written once by python-legacy's `RecipeStore`.
+Those checks are std-only Rust in `examples/`, run from the repo root. No Python is needed to build, test, or check the repo. The migrate tests read `tests/fixtures/trammel-3.15.3.db`, written once by Trammel 3.15.3. `tests/no_legacy.rs` fails if a workflow, test, example, script or installer starts the old Python package or names the branch it lived on.
 
 `trammel doctor` is JSON by default. `--human` prints indented JSON. `--version` prints `{"version":"<Cargo.toml version>",...}`. The version lives only in the manifests (Cargo.toml, Cargo.lock, `npm/*/package.json`, server.json); tests read `CARGO_PKG_VERSION` and fail if a manifest disagrees.
 
@@ -41,7 +41,7 @@ The Rust server advertises **36 tools**. `record_step` and `create_plan` return 
 
 ## Tied implicit edges
 
-Rust sorts implicit edges by confidence, highest first. Equal confidences keep discovery order from sorted maps. `tests/determinism.rs` checks that `tests/archetypes/test_farm` decomposes to the same bytes on every OS (`tests/goldens/test_farm_decompose.json`, timings removed). The comparison script that imported the Python package is on `python-legacy`.
+Rust sorts implicit edges by confidence, highest first. Equal confidences keep discovery order from sorted maps. `tests/determinism.rs` checks that `tests/archetypes/test_farm` decomposes to the same bytes on every OS (`tests/goldens/test_farm_decompose.json`, timings removed). A golden changes only with a deliberate, documented change of behaviour.
 
 ## Distribution
 
@@ -55,7 +55,7 @@ The npm wrapper is `@iron_adamant/trammel` (`npm i -g @iron_adamant/trammel`, `n
 
 ## Benchmarks
 
-A PR is slower only when both are true: the 95% median intervals do not overlap in the slow direction, and the Holm-adjusted one-sided Mann-Whitney p is below 0.05. There is no percentage tolerance. `benchstat` tests cover an A/A run (must pass) and an injected slowdown (must fail). Rust medians must also stay under the recorded Python floors in `examples/bench_gate.rs`.
+A PR is slower only when both are true: the 95% median intervals do not overlap in the slow direction, and the Holm-adjusted one-sided Mann-Whitney p is below 0.05. There is no percentage tolerance. `benchstat` tests cover an A/A run (must pass) and an injected slowdown (must fail). `--version`, `--help` and MCP `initialize` medians must also stay under the fixed startup floors in `examples/bench_gate.rs` (the CI step "Startup stays under the recorded floor"); it starts only the Rust binary.
 
 ## Choosing groups
 

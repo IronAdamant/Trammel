@@ -1,6 +1,6 @@
 # CLAUDE.md
 
-Trammel 4.x is one std-only Rust binary (`trammel`, `trammel-mcp`) plus the npm wrapper `@iron_adamant/trammel`. `npx -y @iron_adamant/trammel mcp` starts the MCP server. The old Python version lives on the `python-legacy` branch.
+Trammel 4.x is one std-only Rust binary (`trammel`, `trammel-mcp`) plus the npm wrapper `@iron_adamant/trammel`. `npx -y @iron_adamant/trammel mcp` starts the MCP server. Older Python releases (3.x and before) are frozen and unsupported and are not part of this repository; nothing here fetches, installs, runs or compares against them. The recorded goldens (`tests/goldens/`, `tests/fixtures/`, `tests/archetypes/`) and the tool's own tests are the reference for behaviour.
 
 This file is the source-tree guide. Do not confuse it with a client `CLAUDE.md` that tells an assistant how to call the MCP server.
 
@@ -16,7 +16,7 @@ cargo run --release --example bench_gate -- --self-test
 cargo run --release --example bench_gate -- target/release/trammel
 ```
 
-The repo checks are std-only Rust in `examples/` (the Python scripts they replace are on `python-legacy`). `cargo test` runs their unit tests. Run them from the repo root.
+The repo checks are std-only Rust in `examples/`. `cargo test` runs their unit tests. Run them from the repo root.
 
 `trammel doctor` is JSON by default. `--human` prints indented JSON. `--version` prints `{"version":"<Cargo.toml version>",...}`. To release X.Y.Z, edit only the manifests: Cargo.toml, Cargo.lock, every `npm/*/package.json` (wrapper `optionalDependencies` too), and server.json. `tests/npm_packages.rs` checks they agree with `CARGO_PKG_VERSION`.
 
@@ -55,7 +55,7 @@ The server advertises **36 tools**. Primary surface is 16 (`TRAMMEL_MCP_SURFACE=
 
 ## Benchmarks
 
-A PR is slower only when both are true: the 95% median intervals do not overlap in the slow direction, and the Holm-adjusted one-sided Mann-Whitney p is below 0.05. There is no percentage tolerance. `benchstat` tests cover an A/A run (must pass) and an injected slowdown (must fail). Rust medians must also stay under the recorded Python floors in `examples/bench_gate.rs`.
+A PR is slower only when both are true: the 95% median intervals do not overlap in the slow direction, and the Holm-adjusted one-sided Mann-Whitney p is below 0.05. There is no percentage tolerance. `benchstat` tests cover an A/A run (must pass) and an injected slowdown (must fail). `--version`, `--help` and MCP `initialize` medians must also stay under the fixed startup floors in `examples/bench_gate.rs` (the CI step "Startup stays under the recorded floor"); it starts only the Rust binary.
 
 ## Docs
 

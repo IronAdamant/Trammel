@@ -4,7 +4,7 @@
 
 This folder is the short local guide. Root files stay the canonical references.
 
-The old Python version lives on the `python-legacy` branch. The long Python specification that used to live here is on that branch.
+Older Python releases (3.x and before) are frozen and unsupported; they are not part of this repository.
 
 ## Pages
 

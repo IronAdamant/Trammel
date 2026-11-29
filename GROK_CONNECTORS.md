@@ -4,7 +4,7 @@ This project is ready for Grok Connectors (Bring Your Own MCP) and Grok Build.
 
 The MCP server is the std-only Rust binary. It works with any MCP client, including Grok Build local agents and remote MCP connections in Grok.
 
-The old Python version lives on the `python-legacy` branch.
+Older Python releases (3.x and before) are frozen and unsupported; they are not part of this repository.
 
 ## For Grok Connectors (BYO MCP)
 

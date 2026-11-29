@@ -1,7 +1,7 @@
 //! The stable implicit-edge order is part of the contract.
 //!
-//! Python orders equal-confidence implicit edges by set iteration, which
-//! changes with PYTHONHASHSEED and across operating systems. Rust sorts those
+//! Equal-confidence implicit edges must not depend on set iteration, which
+//! changes between runs and operating systems. Trammel sorts those
 //! edges by confidence, highest first, and keeps the earlier discovery when
 //! confidences tie. Discovery walks sorted maps, so the same project produces
 //! the same bytes on Linux, macOS, and Windows. `tests/goldens/test_farm_decompose.json`

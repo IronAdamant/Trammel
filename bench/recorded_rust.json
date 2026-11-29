@@ -1,0 +1,218 @@
+{
+ "rows": [
+  {
+   "name": "cli --version",
+   "median_ms": 0.7,
+   "min_ms": 0.61,
+   "max_ms": 1.08,
+   "runs": 10
+  },
+  {
+   "name": "cli --help",
+   "median_ms": 0.71,
+   "min_ms": 0.6,
+   "max_ms": 0.98,
+   "runs": 7
+  },
+  {
+   "name": "cli dry-run rich",
+   "median_ms": 19.89,
+   "min_ms": 19.53,
+   "max_ms": 21.97,
+   "runs": 7
+  },
+  {
+   "name": "cli dry-run flask",
+   "median_ms": 10.41,
+   "min_ms": 10.24,
+   "max_ms": 12.08,
+   "runs": 7
+  },
+  {
+   "name": "cli dry-run trammel-src",
+   "median_ms": 11.87,
+   "min_ms": 10.77,
+   "max_ms": 15.04,
+   "runs": 7
+  },
+  {
+   "name": "cli full flask true",
+   "median_ms": 28.44,
+   "min_ms": 28.26,
+   "max_ms": 28.73,
+   "runs": 3
+  },
+  {
+   "name": "mcp[primary] initialize",
+   "median_ms": 0.94,
+   "min_ms": 0.66,
+   "max_ms": 1.18,
+   "runs": 10,
+   "rust_tools": 12
+  },
+  {
+   "name": "mcp[primary] tools/list",
+   "median_ms": 0.1,
+   "min_ms": 0.08,
+   "max_ms": 0.41,
+   "runs": 10,
+   "rust_tools": 12
+  },
+  {
+   "name": "mcp[all] initialize",
+   "median_ms": 0.94,
+   "min_ms": 0.77,
+   "max_ms": 1.09,
+   "runs": 10,
+   "rust_tools": 32
+  },
+  {
+   "name": "mcp[all] tools/list",
+   "median_ms": 0.32,
+   "min_ms": 0.14,
+   "max_ms": 0.43,
+   "runs": 10,
+   "rust_tools": 32
+  },
+  {
+   "name": "mcp status empty",
+   "median_ms": 0.16,
+   "min_ms": 0.15,
+   "max_ms": 0.39,
+   "runs": 7
+  },
+  {
+   "name": "mcp estimate rich",
+   "median_ms": 1.01,
+   "min_ms": 0.89,
+   "max_ms": 3.12,
+   "runs": 7
+  },
+  {
+   "name": "mcp decompose rich",
+   "median_ms": 20.85,
+   "min_ms": 19.53,
+   "max_ms": 24.32,
+   "runs": 7
+  },
+  {
+   "name": "mcp decompose rich summary_only",
+   "median_ms": 19.76,
+   "min_ms": 18.18,
+   "max_ms": 20.06,
+   "runs": 7
+  },
+  {
+   "name": "mcp decompose flask",
+   "median_ms": 8.81,
+   "min_ms": 8.34,
+   "max_ms": 9.3,
+   "runs": 7
+  },
+  {
+   "name": "mcp explore rich",
+   "median_ms": 20.29,
+   "min_ms": 19.25,
+   "max_ms": 20.84,
+   "runs": 7
+  },
+  {
+   "name": "mcp start_plan rich",
+   "median_ms": 20.6,
+   "min_ms": 18.41,
+   "max_ms": 21.03,
+   "runs": 7
+  },
+  {
+   "name": "mcp get_plan",
+   "median_ms": 0.54,
+   "min_ms": 0.52,
+   "max_ms": 0.83,
+   "runs": 7
+  },
+  {
+   "name": "mcp resume",
+   "median_ms": 0.49,
+   "min_ms": 0.45,
+   "max_ms": 0.51,
+   "runs": 7
+  },
+  {
+   "name": "mcp verify_step rich import",
+   "median_ms": 135.34,
+   "min_ms": 130.09,
+   "max_ms": 152.9,
+   "runs": 7
+  },
+  {
+   "name": "mcp verify_step trammel tests",
+   "median_ms": 2767.64,
+   "min_ms": 2697.17,
+   "max_ms": 2926.03,
+   "runs": 7
+  },
+  {
+   "name": "mcp record_steps",
+   "median_ms": 1.65,
+   "min_ms": 1.05,
+   "max_ms": 2.9,
+   "runs": 7
+  },
+  {
+   "name": "mcp add_constraint",
+   "median_ms": 0.94,
+   "min_ms": 0.54,
+   "max_ms": 2.32,
+   "runs": 7
+  },
+  {
+   "name": "mcp get_constraints",
+   "median_ms": 0.24,
+   "min_ms": 0.2,
+   "max_ms": 0.49,
+   "runs": 7
+  },
+  {
+   "name": "mcp export_plan",
+   "median_ms": 0.58,
+   "min_ms": 0.53,
+   "max_ms": 1.16,
+   "runs": 7
+  },
+  {
+   "name": "mcp complete_plan",
+   "median_ms": 1.14,
+   "min_ms": 0.9,
+   "max_ms": 2.02,
+   "runs": 7
+  },
+  {
+   "name": "mcp get_recipe",
+   "median_ms": 0.53,
+   "min_ms": 0.5,
+   "max_ms": 0.85,
+   "runs": 7
+  },
+  {
+   "name": "mcp list_plans",
+   "median_ms": 0.34,
+   "min_ms": 0.33,
+   "max_ms": 0.38,
+   "runs": 7
+  },
+  {
+   "name": "mcp status after",
+   "median_ms": 0.26,
+   "min_ms": 0.24,
+   "max_ms": 0.59,
+   "runs": 7
+  },
+  {
+   "name": "mcp VmHWM MB",
+   "median_ms": 8.09,
+   "min_ms": 7.78,
+   "max_ms": 8.64,
+   "runs": 7
+  }
+ ]
+}

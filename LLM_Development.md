@@ -4,7 +4,7 @@
 
 **Trammel** 4.0.1 is a std-only Rust binary (`trammel`, `trammel-mcp`) and the npm package `@iron_adamant/trammel`. It plans multi-step coding work for an LLM: dependency-aware decomposition, nine beam orderings, isolated verification, failure constraints, and a local recipe store. It does not call an LLM.
 
-The old Python package lives on the `python-legacy` branch. Entries below 4.0.0 describe that package.
+Older Python releases are frozen and unsupported and are not part of this repository. Entries below 4.0.0 describe that package.
 
 **Guidelines:** No third-party crates. `[dependencies]` stays empty. No new TODO or FIXME markers in `src/`.
 
@@ -70,11 +70,11 @@ The old Python package lives on the `python-legacy` branch. Entries below 4.0.0 
 
 **Date:** 2026-11-04
 
-- Branch `python-legacy` points at the pre-removal tip `dc7deb335e91e5a29541733a234dfc1ed24788a3`. Nothing on that branch was edited.
+- The Python package was removed from `main`; the old releases are frozen and unsupported (later cleanup, 4.6.1: the branch they were kept on is gone too).
 - Removed from main: the `trammel/` package, Python unittest modules, `pyproject.toml`, `.github/workflows/ci.yml`, `.github/workflows/publish.yml`, `scripts/parity_check.py`, `scripts/same_runner_bench.py`.
 - Kept: Rust sources and tests, archetype and `parity/fixtures` samples, `bench/*.json`, `tests/goldens/`, npm packages, `install.sh`, `install.ps1`, `server.json`, `schemas/`, release workflow. `data/patterns.json` moved out of `trammel/data/` because `src/implicit.rs` embeds it. `tests/npm_packages.rs` keeps the npm layout checks that used to live in `tests/test_npm_packages.py`.
 - CI parity job removed. It installed the Python package. `scripts/bench_gate.py` stays. It times the Rust binary against recorded floors and does not import the package.
-- Docs now describe the binary and the npm package. One line in each user-facing doc points at `python-legacy`.
+- Docs now describe the binary and the npm package.
 
 ---
 

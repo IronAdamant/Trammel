@@ -1,4 +1,4 @@
-//! Python-compatible JSON helpers on top of the ordered `json::Value` tree.
+//! Canonical JSON helpers (the 3.x output format) on top of the ordered `json::Value` tree.
 //!
 //! `canonical` matches `json.dumps(obj, sort_keys=True)` (space separators,
 //! `ensure_ascii=True`) so recipe signatures stay SHA-256 compatible.

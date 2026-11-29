@@ -1,6 +1,18 @@
 # Changelog
 
-The old Python version lives on the `python-legacy` branch. Notes below 4.0.0 describe that package. Older Python releases are also in [docs/PYTHON_CHANGELOG.md](docs/PYTHON_CHANGELOG.md) and `LLM_Development.md`.
+Older Python releases (3.x and before) are frozen and unsupported and are not part of this repository. Notes below 4.0.0 describe that package. Its release notes are also in [docs/PYTHON_CHANGELOG.md](docs/PYTHON_CHANGELOG.md) and `LLM_Development.md`.
+
+## 4.6.1 - 2026-11-29
+
+The old Python implementation is gone from this repository's checks and documents. The binary behaves exactly as 4.6.0; no Rust code in `src/` changed except a doc comment in `src/canon.rs` and `src/migrate.rs`, and one redundant half of a comparison in `src/benchstat.rs` (see below).
+
+- **Removed.** Nothing started the Python package any more (that went in 4.0.0), but the repository still compared Rust against recorded Python figures and pointed at the `python-legacy` branch and a `pre-rust-python-legacy` tag, both now deleted. Gone: `bench/python_baseline.json`, the Python columns of the README benchmark table, `bench/same_runner.json`'s Python figures (the Rust figures stay as `bench/recorded_rust.json`), every pointer to the branch or tag in README, MIGRATION.md, AGENTS.md, CLAUDE.md, llms.txt, wiki-local, docs and comments, and the rule "Rust must beat Python".
+- **Python releases still on PyPI are frozen**, unsupported and not part of this repository. MIGRATION.md and `docs/PYTHON_CHANGELOG.md` stay for people moving to 4.x.
+- **What still guards speed.** The CI step "Startup stays under the recorded floor" (`examples/bench_gate.rs`) times `--version`, `--help` and MCP `initialize` on the Rust binary against fixed floors of 20, 20 and 25 ms. The floors were the recorded Python startup times (78.1, 78.7 and 306.6 ms); they are now about 25 times the recorded Rust medians, so a regression to a slow start fails where it passed before. The report in `bench/rust_measured.json` calls them `floor_ms` and `under_floor`. The regression rule (`benchstat`: an A/A run passes, an injected slowdown fails) is unchanged and still runs on every pull request.
+- **What still guards behaviour.** The recorded goldens and the tool's own tests: `tests/goldens/test_farm_decompose.json` and `tests/determinism.rs`, the 3.15.3 store in `tests/fixtures/` for `trammel migrate`, the `mcp_default_*.jsonl` goldens, and the parser fixtures under `parity/fixtures/`. A golden changes only with a deliberate, documented change of behaviour. The Python 3.15.3 comparison done when 4.0.0 was written is recorded in MIGRATION.md; it is not repeated and cannot be, since nothing runs the Python package.
+- **A guard test.** `tests/no_legacy.rs` walks the workflows, tests, examples, scripts, installers and `bench/` and fails if one installs or starts the Python package or names the branch or tag it lived on. Parser fixtures, sample projects (`tests/archetypes`) and the default Python test command in `src/harness.rs` are product features and are not walked.
+- **Benchmark rule checked.** `src/benchstat.rs` read `pr_lo > main_hi && main_hi < pr_lo`: both halves are the same comparison, so it was a harmless repeat and not a fault in the rule. It is now `pr_lo > main_hi`; results are identical.
+- Comments and test names in `examples/` and `tests/` no longer describe the Python scripts they replaced.
 
 ## 4.6.0 - 2026-11-29
 

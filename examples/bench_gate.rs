@@ -1,13 +1,12 @@
-//! Time the Rust binary and fail if a tracked command is slower than the
-//! recorded Python median. Also self-checks the regression rule by calling the
+//! Time the Rust binary and fail if a tracked command is slower than its fixed
+//! startup floor (recorded once, in `FLOORS`). Also self-checks the regression rule by calling the
 //! Rust benchstat tests (A/A passes, an injected slowdown fails).
 //!
 //! Usage, from the repo root:
 //!   cargo run --release --example bench_gate -- target/release/trammel
 //!   cargo run --release --example bench_gate -- --self-test
 //!
-//! Same checks, report file, and pass/fail exit codes as the
-//! `scripts/bench_gate.py` it replaced; usage errors exit 2.
+//! Usage errors exit 2; a floor missed or a command that fails exits 1.
 
 #[path = "support/py.rs"]
 mod py;
@@ -17,7 +16,9 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 use std::time::Instant;
 
-const FLOORS: [(&str, f64); 3] = [("version", 78.1), ("help", 78.7), ("mcp-initialize", 306.6)];
+/// Fixed startup floors in milliseconds, set in 4.6.1 at about 25 times the recorded Rust medians
+/// (`bench/recorded_rust.json`: 0.70, 0.71 and 0.94 ms) so a slow runner does not fail them.
+const FLOORS: [(&str, f64); 3] = [("version", 20.0), ("help", 20.0), ("mcp-initialize", 25.0)];
 const RUNS: usize = 10;
 const SELF_TEST: [&str; 8] = ["cargo", "test", "--offline", "--lib", "benchstat", "--", "--test-threads", "8"];
 
@@ -100,12 +101,12 @@ impl Row {
             ("median_ms", py::float(py::round2(self.median))),
             ("min_ms", py::float(py::round2(self.min))),
             ("max_ms", py::float(py::round2(self.max))),
-            ("python_median_ms", py::float(self.floor)),
-            ("beats_python", self.beats().to_string()),
+            ("floor_ms", py::float(self.floor)),
+            ("under_floor", self.beats().to_string()),
         ]
     }
 
-    /// `json.dumps({"name": name, **report[name]})`.
+    /// One report row as a single JSON line: the name, then the fields in order.
     fn line(&self) -> String {
         let body: Vec<String> = self.fields().iter().map(|(k, v)| format!("\"{k}\": {v}")).collect();
         format!("{{\"name\": \"{}\", {}}}", self.name, body.join(", "))
@@ -172,7 +173,7 @@ fn main() -> ExitCode {
     let binary = match resolve_binary(arg) { Ok(b) => b, Err(message) => return exit_with(&message) };
     let argv = |extra: &str| vec![binary.clone(), extra.to_string()];
     let mut rows = Vec::new();
-    // One command at a time, stopping at the first failure, as the script did.
+    // One command at a time, stopping at the first failure.
     for (name, floor) in FLOORS {
         let samples = match name {
             "version" => time_ms(&argv("--version")),
@@ -201,12 +202,12 @@ mod tests {
     }
 
     #[test]
-    fn output_matches_python_json_dumps() {
+    fn report_format_is_fixed() {
         let rows = [Row::new("version", 78.1, &[7.0, 9.0, 8.0, 7.966]), Row::new("mcp-initialize", 1.5, &[2.0])];
-        assert_eq!(rows[0].line(), r#"{"name": "version", "median_ms": 7.98, "min_ms": 7.0, "max_ms": 9.0, "python_median_ms": 78.1, "beats_python": true}"#);
+        assert_eq!(rows[0].line(), r#"{"name": "version", "median_ms": 7.98, "min_ms": 7.0, "max_ms": 9.0, "floor_ms": 78.1, "under_floor": true}"#);
         assert_eq!(
             report_json(&rows),
-            "{\n \"version\": {\n  \"median_ms\": 7.98,\n  \"min_ms\": 7.0,\n  \"max_ms\": 9.0,\n  \"python_median_ms\": 78.1,\n  \"beats_python\": true\n },\n \"mcp-initialize\": {\n  \"median_ms\": 2.0,\n  \"min_ms\": 2.0,\n  \"max_ms\": 2.0,\n  \"python_median_ms\": 1.5,\n  \"beats_python\": false\n }\n}\n"
+            "{\n \"version\": {\n  \"median_ms\": 7.98,\n  \"min_ms\": 7.0,\n  \"max_ms\": 9.0,\n  \"floor_ms\": 78.1,\n  \"under_floor\": true\n },\n \"mcp-initialize\": {\n  \"median_ms\": 2.0,\n  \"min_ms\": 2.0,\n  \"max_ms\": 2.0,\n  \"floor_ms\": 1.5,\n  \"under_floor\": false\n }\n}\n"
         );
     }
 
