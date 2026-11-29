@@ -1,6 +1,6 @@
 # Trammel Python release notes (0.2.0 to 3.15.3)
 
-These notes describe the Python package, now on the `python-legacy` branch. They moved here verbatim from the README's Full Changelog. Rust 4.x changes are in [CHANGELOG.md](../CHANGELOG.md); the Python-to-Rust differences are in [MIGRATION.md](../MIGRATION.md).
+These notes describe the Python package, frozen: no longer built, tested or supported in this repository. They moved here verbatim from the README's Full Changelog. Rust 4.x changes are in [CHANGELOG.md](../CHANGELOG.md); the Python-to-Rust differences are in [MIGRATION.md](../MIGRATION.md).
 
 ### v3.15.3 — MCP SDK 2.x startup, tool errors, version, doc counts
 

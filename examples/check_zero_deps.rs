@@ -1,7 +1,6 @@
 //! Fail if Cargo.lock names any package other than trammel, or if
 //! `[dependencies]` in Cargo.toml is not empty. Run from the repo root:
-//! `cargo run --example check_zero_deps`. Same checks, results and exit
-//! codes as the `scripts/check_zero_deps.py` it replaced.
+//! `cargo run --example check_zero_deps`.
 
 #[path = "support/py.rs"]
 mod py;
@@ -71,7 +70,7 @@ mod tests {
     }
 
     #[test]
-    fn lock_name_lines_follow_the_python_regex() {
+    fn lock_names_come_from_whole_name_lines() {
         assert_eq!(lock_names("name = \"a\"\n  name = \"b\"\nname = \"\"\nname = \"c\" # x\nname = \"d"), vec!["a", "c"]);
     }
 }

@@ -34,7 +34,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@1.99.1
       - name: A/A passes and an injected slowdown fails
         run: cargo test --locked --lib benchstat -- --test-threads=8
-      - name: Startup beats the Python floor
+      - name: Startup stays under the recorded floor
         run: |
           cargo build --release --locked
           cargo run --release --locked --example bench_gate -- target/release/trammel

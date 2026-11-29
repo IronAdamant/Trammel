@@ -1,7 +1,6 @@
 //! Fail on leftover TODO or FIXME markers in the Rust tree under `src/`.
-//! Run from the repo root: `cargo run --example check_no_todos`. Same
-//! checks, results and exit codes as the `scripts/check_no_todos.py` it
-//! replaced. Files are listed directory by directory, breadth first.
+//! Run from the repo root: `cargo run --example check_no_todos`. Files are
+//! listed directory by directory, breadth first.
 
 #[path = "support/py.rs"]
 mod py;
@@ -11,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 /// `Path(root).rglob("*.rs")`: directories breadth-first, each one's files in
-/// `scandir` order. Paths keep the OS separator, as Python prints them.
+/// `scandir` order. Paths keep the OS separator.
 fn rust_files(root: &Path) -> Vec<PathBuf> {
     let mut out = Vec::new();
     let mut queue = VecDeque::from([root.to_path_buf()]);

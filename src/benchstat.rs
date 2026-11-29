@@ -17,7 +17,7 @@ pub fn regression(batches: &[(String, Vec<f64>, Vec<f64>)]) -> Vec<Verdict> {
     for (name, main, pr) in batches {
         let (_main_lo, main_hi) = median_ci(main);
         let (pr_lo, _pr_hi) = median_ci(pr);
-        let disjoint = pr_lo > main_hi && main_hi < pr_lo;
+        let disjoint = pr_lo > main_hi;
         let p = mann_whitney_greater(pr, main);
         rows.push(Verdict { name: name.clone(), slower: false, intervals_disjoint: disjoint, p_value: p, p_holm: p });
     }

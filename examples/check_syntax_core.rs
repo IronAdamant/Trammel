@@ -7,8 +7,7 @@
 //! and stops at the first file that differs.
 //!
 //! Run from the repo root: `cargo run --example check_syntax_core [-- --against DIR]`.
-//! Same checks and exit codes as the `scripts/check_syntax_core.py` it
-//! replaced. The ok line counts manifest entries (Python counted blank lines).
+//! The ok line counts manifest entries.
 
 #[path = "support/py.rs"]
 mod py;

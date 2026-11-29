@@ -1,6 +1,6 @@
 # Trammel glossary
 
-Terms for the 4.x binary. Python-only names (the importable package, `trammel.db` as the live store, `record_step`, `create_plan`) are on the `python-legacy` branch.
+Terms for the 4.x binary. Names from the Python releases (the importable package, `trammel.db` as the live store, `record_step`, `create_plan`) are not part of 4.x.
 
 | Term | Definition |
 |------|------------|
@@ -21,4 +21,4 @@ Terms for the 4.x binary. Python-only names (the importable package, `trammel.db
 | **Claim** | An agent holds a step. Claims expire after 10 minutes. |
 | **Export** | `export_plan` writes `format=trammel.plan`, `format_version` 1. |
 | **Doctor** | Local report: version, store path, languages, protocols, next step. No network. |
-| **Floor** | A recorded Python median in `examples/bench_gate.rs`. A Rust median at or above the floor fails CI. |
+| **Floor** | A fixed startup time in milliseconds in `examples/bench_gate.rs`. A median at or above its floor fails CI. |

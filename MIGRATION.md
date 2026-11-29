@@ -2,7 +2,7 @@
 
 Trammel 3.15.3 is the last Python release. The package is `trammel` on PyPI (`pip install trammel`, and `pip install trammel[mcp]` for the stdio server). Version 4.x is a std-only Rust binary. The commands are still `trammel` and `trammel-mcp`.
 
-The Python package, its unittest suite, `pyproject.toml`, and the PyPI workflow stay on the `python-legacy` branch. That branch is commit `dc7deb335e91e5a29541733a234dfc1ed24788a3`, the tip of `main` before pull request #7 removed the package. Nothing on `python-legacy` was rewritten for this note.
+Python releases still on PyPI are frozen, unsupported and not part of this repository. This note records what differs, so you can move a store and a client to 4.x.
 
 4.x does not publish to PyPI. Install it from npm or from a GitHub Release:
 
@@ -112,9 +112,9 @@ A 4.x `initialize` for protocol `2025-06-18` returned `protocolVersion` `2025-06
 
 ## Planning
 
-`scripts/parity_check.py` on `python-legacy` compares decompose with Python `skip_recipes=True`, `suppress_creation_hints=True`, and `apply_project_config=False`. Pull request #2 says the five archetypes match on files, descriptions, symbols, relevance, rationale, fingerprint, and the edge set, and that `test_farm` may differ in tied-edge order.
+When the Rust rewrite was made, its decompose output was compared with the Python package's (`skip_recipes=True`, `suppress_creation_hints=True`, `apply_project_config=False`) on the five archetypes: files, descriptions, symbols, relevance, rationale, fingerprint and the edge set matched, and `test_farm` differed in tied-edge order. That comparison is not repeated; the recorded golden `tests/goldens/test_farm_decompose.json` and the determinism test now fix the answer.
 
-This pass ran that comparison with `PYTHONPATH` pointed at `trammel/` from `python-legacy`, against `target/debug/trammel` built from this tree. Goal text was `update shared helpers`.
+The comparison used the goal text `update shared helpers` and its result is recorded below.
 
 | Archetype | Steps | Files, descriptions, symbols, relevance, rationale, fingerprint | Edge set | Edge order |
 | --- | --- | --- | --- | --- |
@@ -128,9 +128,9 @@ This pass ran that comparison with `PYTHONPATH` pointed at `trammel/` from `pyth
 
 | Item | Mark | Detail |
 | --- | --- | --- |
-| Tied implicit edges | Bug fixed from Python | Python appended equal-confidence edges in set order. That order follows `PYTHONHASHSEED`. `scripts/parity_check.py` calls the Rust order an intentional difference: higher confidence first, then discovery order from sorted maps, stable across runs. `tests/determinism.rs` checks `tests/goldens/test_farm_decompose.json`. The edge set still matches. |
+| Tied implicit edges | Bug fixed from Python | Python appended equal-confidence edges in set order. That order follows `PYTHONHASHSEED`. The comparison script called the Rust order an intentional difference: higher confidence first, then discovery order from sorted maps, stable across runs. `tests/determinism.rs` checks `tests/goldens/test_farm_decompose.json`. The edge set still matches. |
 | Symbol order outside the archetypes | Not supported | Pull request #2 says symbol order on other trees can differ from CPython `ast.walk`, because the vendored extractor walks in its own order. This pass did not re-run rich or flask. The five archetypes matched, including `symbols`. |
-| Paths | Intentional change | `src/walk.rs` writes relative paths with `/` on every OS. The parity script says Python on Windows emits backslashes and compares both sides with `/`. This pass ran on Linux only. |
+| Paths | Intentional change | `src/walk.rs` writes relative paths with `/` on every OS. Python on Windows emitted backslashes; the comparison treated both sides as `/`. It ran on Linux only. |
 | `target` directories | Intentional change | `src/walk.rs` ignores `target` as well as the Python ignore list, so a Rust build directory is not scanned. |
 | Goal command | Intentional change | `trammel GOAL` writes to `.trammel/` like 3.x did: a plan (status `running`, then `completed` or `failed`), one trajectory per beam, and a recipe when every beam passes. 4.0.1 created the plan only when `--store` was set and left it `running`. The result has `plan_id`. `--dry-run` still writes nothing. |
 | Goal anchors | Intentional change | No equivalent; Python ranked by keywords (70%) and import count (30%) only. | A directory, Cargo.toml package or package.json package named in the goal is an anchor (`analysis_meta.anchors`). With an anchor, relevance is 60% keywords, 10% import count, 30% inside an anchor, and the language is detected at the anchor. Without one, Python's weights apply. Partial keyword matches need a shared prefix of four or more letters (Python accepted any substring of three, so "per" matched "upper"). Identifier parts such as `build` in `blocks_build` stay keywords. On the five archetypes no anchor applies and the `test_farm` golden is unchanged. |
@@ -156,7 +156,7 @@ This pass ran that comparison with `PYTHONPATH` pointed at `trammel/` from `pyth
 
 4.x stores a JSON snapshot at `.trammel/store`, an append journal at `.trammel/journal`, and a lock file at `.trammel/lock`. A new store's arrays are `plans`, `steps`, `constraints`, `recipes`, `failures`, `usage_events`, and `trajectories` (`src/store.rs`).
 
-`trammel migrate` copies every non-`sqlite_` table into that JSON document. The source file stays. `tests/fixtures/trammel-3.15.3.db` is a real 3.15.3 store written by python-legacy's `RecipeStore` (a recipe, a plan with two steps, a constraint, two trajectories); the migrate tests read it, so they need no Python. After a migrate, new rows get ids after the migrated ones (4.0.1 restarted every counter at 1 and reused ids).
+`trammel migrate` copies every non-`sqlite_` table into that JSON document. The source file stays. `tests/fixtures/trammel-3.15.3.db` is a real 3.15.3 store, written once by Trammel 3.15.3 (a recipe, a plan with two steps, a constraint, two trajectories); the migrate tests read it, so they need no Python. After a migrate, new rows get ids after the migrated ones (4.0.1 restarted every counter at 1 and reused ids).
 
 | Item | Mark | Detail |
 | --- | --- | --- |
@@ -204,7 +204,7 @@ Arguments below are the ones Python advertises and Rust does not honour, or the 
 
 ## Repo checks
 
-`scripts/*.py` became std-only Rust examples (`cargo run --example check_zero_deps`, `check_no_todos`, `check_syntax_core`, `bench_gate`). Checks, pass/fail decisions, results and exit codes match the scripts, compared side by side on 23 passing and planted-failure trees. Error text that was Python's own is now a Rust message that says what to do:
+The Python scripts that checked the repository became std-only Rust examples (`cargo run --example check_zero_deps`, `check_no_todos`, `check_syntax_core`, `bench_gate`). Checks, pass/fail decisions, results and exit codes matched the scripts, compared side by side on 23 passing and planted-failure trees when they were ported. Error text that was Python's own is now a Rust message that says what to do:
 
 | Case | Python script | Rust example |
 | --- | --- | --- |
@@ -221,10 +221,10 @@ Also from 3.x wording: `strict_greenfield` rejections no longer mention a scaffo
 
 ## Checked on 2026-11-04
 
-- Read `python-legacy` `trammel/cli.py`, `tool_schemas.py`, `mcp_server.py`, `mcp_stdio.py`, `store.py`, `core.py` (the 15-file cap), `strategies.py`, `text_similarity.py`, `export.py`, `harness.py`, `__init__.py` `plan_and_execute`, and `scripts/parity_check.py`.
+- Read the 3.15.3 Python sources `trammel/cli.py`, `tool_schemas.py`, `mcp_server.py`, `mcp_stdio.py`, `store.py`, `core.py` (the 15-file cap), `strategies.py`, `text_similarity.py`, `export.py`, `harness.py`, `__init__.py` `plan_and_execute`, and the comparison script.
 - Read `src/cli.rs`, `src/tools.rs`, `src/planner.rs`, `src/store.rs`, `src/migrate.rs`, `src/mcp.rs`, `src/export.rs`, `src/similarity.rs`, `src/strategies.rs`, `src/walk.rs`, `src/root.rs`, `docs/LLM_CONTRACT.md`, and `CHANGELOG.md`.
 - Pull requests: #2 (Rust 4.0 rewrite), #4 (npm scope), #7 (Python package removed from `main`), #8 (`trammel mcp` and the registry manifest).
-- Built `target/debug/trammel` and `target/debug/trammel-mcp` from this tree (rustc 1.99.1). Python was the `python-legacy` package on `PYTHONPATH`, not a PyPI install. `python3 -m trammel --version` printed `__main__.py dev` because the distribution metadata was not installed. The source version in that `pyproject.toml` is 3.15.3.
+- Built `target/debug/trammel` and `target/debug/trammel-mcp` from this tree (rustc 1.99.1), and ran the 3.15.3 Python package from its source tree, not a PyPI install.
 - Decompose comparison above, plus the CLI, migrate, MCP, and tool calls named in the tables. Host: Linux. Windows path behaviour is from the source comments, not from a Windows run.
 
 `SYSTEM_PROMPT.md` describes the 4.x tools and arguments; its tool reference is generated from `tools/list`.

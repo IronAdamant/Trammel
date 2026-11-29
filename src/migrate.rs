@@ -282,7 +282,7 @@ fn apply_wal(db_path: &Path, bytes: &mut Vec<u8>) {
 mod tests {
     use super::*;
 
-    /// A real 3.15.3 database, written by python-legacy's `RecipeStore`
+    /// A real 3.15.3 database, written once by Trammel 3.15.3
     /// (one recipe, one plan with two steps, a constraint, two trajectories).
     fn fixture() -> std::path::PathBuf {
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/trammel-3.15.3.db")

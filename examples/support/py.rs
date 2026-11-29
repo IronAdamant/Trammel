@@ -1,7 +1,7 @@
-//! Text and path helpers the repo checks share: Python-compatible line
-//! splitting and number formatting, so results and the bench report keep the
-//! format of the scripts they replaced (python-legacy `scripts/*.py`). Each
-//! example includes this file with `#[path]`.
+//! Shared helpers for the repo checks: line splitting that treats CRLF and a
+//! lone CR as one newline, and number formatting with a fixed shape, so check
+//! output and the bench report keep one format on every OS. Each example
+//! includes this file with `#[path]`.
 
 #![allow(dead_code)]
 

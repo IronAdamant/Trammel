@@ -3,7 +3,7 @@
 **Version:** 4.3.1
 **Language:** Rust, standard library only. No crates.
 
-The old Python version lives on the `python-legacy` branch.
+Older Python releases (3.x and before) are frozen and unsupported; they are not part of this repository.
 
 ## 1. Purpose
 
