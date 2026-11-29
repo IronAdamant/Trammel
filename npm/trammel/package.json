@@ -2,12 +2,19 @@
   "name": "@iron_adamant/trammel",
   "version": "4.6.0",
   "description": "Launcher for the Trammel planning binary. The Rust build has no npm dependencies.",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/IronAdamant/Trammel.git",
+    "directory": "npm/trammel"
+  },
   "mcpName": "io.github.IronAdamant/trammel",
   "bin": {
     "trammel": "bin/trammel.js",
     "trammel-mcp": "bin/trammel-mcp.js"
   },
-  "files": ["bin"],
+  "files": [
+    "bin"
+  ],
   "optionalDependencies": {
     "@iron_adamant/trammel-linux-x64": "4.6.0",
     "@iron_adamant/trammel-linux-arm64": "4.6.0",
@@ -16,5 +23,7 @@
     "@iron_adamant/trammel-windows-x64": "4.6.0",
     "@iron_adamant/trammel-windows-arm64": "4.6.0"
   },
-  "engines": { "node": ">=18" }
+  "engines": {
+    "node": ">=18"
+  }
 }
