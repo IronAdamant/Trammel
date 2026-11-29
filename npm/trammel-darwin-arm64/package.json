@@ -2,6 +2,11 @@
   "name": "@iron_adamant/trammel-darwin-arm64",
   "version": "4.6.0",
   "description": "Platform binary for Trammel. Populated by the GitHub Release workflow; not published from a pull request.",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/IronAdamant/Trammel.git",
+    "directory": "npm/trammel-darwin-arm64"
+  },
   "os": [
     "darwin"
   ],
