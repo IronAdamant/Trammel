@@ -107,17 +107,28 @@ fn publish_is_public_and_registry_id_matches() {
     }
     assert!(npm.contains("scope: \"@iron_adamant\""));
     assert!(npm.contains("registry-url: https://registry.npmjs.org"));
-    assert!(npm.contains("NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}"));
+    // Trusted publishing (OIDC). A token on this job overrides the id token and can fail with E404.
+    assert!(npm.contains("id-token: write"), "npm job must request an OIDC id token");
+    assert!(npm.contains("npm install -g npm@^11.5.1"), "trusted publishing needs npm >= 11.5.1");
+    assert!(npm.contains("unset NODE_AUTH_TOKEN NPM_TOKEN"), "a leftover token must be cleared before publish");
+    assert!(npm.contains("/_authToken/d"), "setup-node's npmrc token must be removed");
+    assert!(
+        npm.contains("repository.url=\"git+https://github.com/IronAdamant/Trammel.git\""),
+        "provenance needs repository.url"
+    );
+    assert!(!workflow.contains("secrets.NPM_TOKEN"), "publish authenticates with OIDC, not NPM_TOKEN");
+    assert!(!workflow.contains("NODE_AUTH_TOKEN:"), "do not set NODE_AUTH_TOKEN; it overrides OIDC");
     assert!(workflow.contains("workflow_dispatch:"));
     assert!(workflow.contains("required: true"));
     assert!(npm.contains("gh release download \"$tag\" --repo \"$GITHUB_REPOSITORY\""));
     assert!(npm.contains("sha256sum -c SHA256SUMS"));
-    assert!(npm.contains("npm publish --access public \"$dir\""));
+    assert!(npm.contains("npm publish --access public --provenance \"$dir\""));
     assert!(!npm.contains("publish \"npm/"));
     assert!(!npm.contains("publish npm/"));
+    // The function call publishes each platform dir before the wrapper.
     let platforms = npm.find("publish \"$dir\"").unwrap();
     let wrapper = npm.find("publish ./npm/trammel").unwrap();
-    assert!(platforms < wrapper);
+    assert!(platforms < wrapper, "platform packages publish before the wrapper");
     assert!(npm[..wrapper].contains("./npm/"));
     assert!(npm.contains("npm view \"${name}@${version}\""));
     let server = read_json(root().join("server.json"));
