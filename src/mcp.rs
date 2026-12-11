@@ -113,10 +113,19 @@ struct LiveGroups {
 
 impl LiveGroups {
     fn start(root: &std::path::Path) -> Result<LiveGroups, String> {
+        let path = {
+            let a = root.join("AGENTS.md");
+            if a.is_file() {
+                a
+            } else {
+                let g = root.join("GEMINI.md");
+                if g.is_file() { g } else { a }
+            }
+        };
         let mut live = LiveGroups {
             env_tools: std::env::var("TRAMMEL_TOOLS").ok(),
             env_disable: std::env::var("TRAMMEL_DISABLE").ok(),
-            path: root.join("AGENTS.md"),
+            path,
             stamp: None,
             switches: Switches::default(),
         };
