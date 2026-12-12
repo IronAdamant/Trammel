@@ -102,29 +102,33 @@ fn shut_down(calls: Vec<std::thread::JoinHandle<()>>) {
 }
 
 /// The tool groups in force: env vars (fixed for the session) plus the
-/// project's AGENTS.md `agent-tools` block, re-read when it changes.
+/// project's AGENTS.md (or GEMINI.md fallback) `agent-tools` block, re-read when it changes.
 struct LiveGroups {
     env_tools: Option<String>,
     env_disable: Option<String>,
+    root: PathBuf,
     path: PathBuf,
     stamp: Option<(SystemTime, u64)>,
     switches: Switches,
 }
 
+fn config_path(root: &std::path::Path) -> PathBuf {
+    let a = root.join("AGENTS.md");
+    if a.is_file() {
+        a
+    } else {
+        let g = root.join("GEMINI.md");
+        if g.is_file() { g } else { a }
+    }
+}
+
 impl LiveGroups {
     fn start(root: &std::path::Path) -> Result<LiveGroups, String> {
-        let path = {
-            let a = root.join("AGENTS.md");
-            if a.is_file() {
-                a
-            } else {
-                let g = root.join("GEMINI.md");
-                if g.is_file() { g } else { a }
-            }
-        };
+        let path = config_path(root);
         let mut live = LiveGroups {
             env_tools: std::env::var("TRAMMEL_TOOLS").ok(),
             env_disable: std::env::var("TRAMMEL_DISABLE").ok(),
+            root: root.to_path_buf(),
             path,
             stamp: None,
             switches: Switches::default(),
@@ -144,10 +148,15 @@ impl LiveGroups {
         std::fs::read_to_string(&self.path).map(|text| groups::agent_lines(&text)).unwrap_or_default()
     }
 
-    /// Re-read AGENTS.md if it changed. True when the listing changed.
+    /// Re-read AGENTS.md (or GEMINI.md fallback) if it appeared, switched, or changed.
+    /// True when the listing changed.
     fn refresh(&mut self, surface_all: bool) -> bool {
-        let stamp = self.stamp_now();
-        if stamp == self.stamp { return false; }
+        let next_path = config_path(&self.root);
+        let stamp = std::fs::metadata(&next_path)
+            .ok()
+            .and_then(|m| Some((m.modified().ok()?, m.len())));
+        if next_path == self.path && stamp == self.stamp { return false; }
+        self.path = next_path;
         self.stamp = stamp;
         // The env vars were checked at startup, so only file lines can be
         // wrong here, and those become warnings.
@@ -299,3 +308,31 @@ fn reply_err(id: Option<Value>, code: i64, message: &str) {
 }
 
 pub fn removed_preview(name: &str) -> Failure { contract::tool_removed(name, "record_steps") }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn live_groups_falls_back_to_gemini_md_and_refreshes() {
+        let dir = std::env::temp_dir().join(format!("trammel-gemini-md-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let mut live = LiveGroups::start(&dir).unwrap();
+        assert!(live.switches.listed("add_note", true));
+
+        // Mid-session GEMINI.md creation is picked up.
+        std::fs::write(dir.join("GEMINI.md"), "```agent-tools\ntrammel: disable notes\n```\n").unwrap();
+        assert!(live.refresh(true), "mid-session GEMINI.md should be picked up");
+        assert!(!live.switches.listed("add_note", true));
+
+        // AGENTS.md overrides GEMINI.md when created later.
+        std::fs::write(dir.join("AGENTS.md"), "```agent-tools\ntrammel: disable recipes\n```\n").unwrap();
+        assert!(live.refresh(true), "AGENTS.md should take precedence over GEMINI.md");
+        assert!(live.switches.listed("add_note", true));
+        assert!(!live.switches.listed("get_recipe", true));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
