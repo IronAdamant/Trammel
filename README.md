@@ -3,49 +3,86 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![npm](https://img.shields.io/npm/v/%40iron_adamant%2Ftrammel)](https://www.npmjs.com/package/@iron_adamant/trammel)
 
-**Trammel helps coding agents plan, verify, and hand off multi-file changes.**
+**A safe planner, isolated test verifier, and handoff notebook for AI coding assistants working on multi-file changes.**
 
-Give it a goal and a project. It reads the imports and symbols, orders the files to change by dependency, checks edits by running the tests on a temporary copy of the project, and keeps plans, rules, failures, and successful strategies in `.trammel/` so the next session or another agent can pick the work up. It is one std-only Rust binary (`trammel`, `trammel-mcp`) with no dependencies and no network access.
+---
 
-> Trammel is a tool for LLMs, not a tool that calls LLMs. It does not write code; the agent does.
+## Why Trammel Exists (Plain-English Overview)
+
+### The problem
+When an AI coding assistant tackles a big change that spans multiple files, three things routinely go wrong:
+1. **Editing in the wrong order:** It modifies downstream code or tests before the core pieces are ready, creating cascading confusion.
+2. **Trusting broken or misleading test runs:** An assistant might claim *"tests passed"* when the test command accidentally ran zero tests, skipped failing ones, passed even before the bug was fixed, or only passed because of untracked leftovers in its working folder.
+3. **Getting stuck in messy retry loops:** After two failed attempts, an assistant piles band-aid edits on top of broken code — or reaches for dangerous Git resets that wipe out unrelated work — and loses all context when handing off to the next session.
+
+### How Trammel fixes it
+Trammel gives AI coding assistants a disciplined workflow for planning, proving, and handing off changes — without calling any external AI models itself:
+
+- **Dependency-ordered plans:** Give Trammel a goal and it figures out which files need to change, in what order (code first, then tests), and even estimates how much reading context each step requires so a lead can size work for sub-agents.
+- **Clean-room test verification & receipts:** Before anyone pushes or merges, Trammel copies the exact project state into an isolated temporary folder, runs the test suite, verifies that real tests actually executed (never silently passing on zero tests or skipped suites), and saves a tamper-evident **receipt** proving that exact code passed.
+- **Proof that a bug fix actually fixes the bug:** In fix-verification mode, Trammel first proves the test fails on the original code, then proves it passes with the fix applied — catching hollow tests that would have passed either way.
+- **Surgical rollbacks & concise failure handoffs:** When an attempt fails, Trammel records a compact, structured summary of what went wrong and safely undoes *only* the files touched by that step — never wiping unrelated edits — and escalates automatically if retries stop making progress.
+- **Smooth multi-agent handoffs:** Plans, constraints, known-bad approaches, step claims, and winning recipes live right in `.trammel/`, so another agent or tomorrow's session picks up cleanly without redoing work.
+
+> Trammel is a tool **for** AI assistants, not a tool that calls AI models. It never writes code itself; it gives the assistant a structured plan, a safe sandbox, and honest receipts.
 
 ![Trammel Plan & Explore Demo](docs/demo-plan-explore.png)
 
-**15 languages:** Python, TypeScript, JavaScript, Go, Rust, C/C++, Java/Kotlin, C#, Ruby, PHP, Swift, Dart, Zig.
+### Everyday examples
 
-## What an agent gets
+1. **Before pushing a commit:** An assistant asks Trammel *"Does `HEAD` pass?"* Trammel checks out that exact commit into an isolated copy (leaving your working tree untouched), runs the tests, verifies real test counts, and stores a receipt so a reviewer can verify it instantly without re-running the suite.
+2. **Multi-file feature refactor:** A lead agent calls `start_plan` for *"add retries to the HTTP client"* and gets an ordered list of files, dependencies, tests, and estimated token budgets per step — then lets multiple agents claim non-overlapping steps safely.
+3. **Safe recovery from a bad attempt:** A worker agent's approach breaks tests. Instead of running a risky full-repo reset or leaving half-broken edits behind, `rollback_step` cleanly reverts only that step's files while keeping other developers' uncommitted work intact, and `record_attempt` saves a concise failure capsule so the next attempt doesn't repeat the same dead end.
+4. **Preventing cross-team contract breaks:** When a later stage discovers a mismatch in a shared interface contract, `emit_seam_defect` cleanly reopens the upstream step once and escalates cleanly if the same seam breaks twice.
+
+### Key benefits
+- **Honest test proof:** Refuses zero-test or skipped-test "passes", proves bug fixes causally, and caches exact-tree receipts.
+- **Safe by design:** Never runs destructive whole-repo resets; read-only calls leave untouched repositories completely clean with zero `.trammel/` files created.
+- **Zero supply-chain risk:** One self-contained Rust executable with zero third-party dependencies and zero network access.
+- **15 languages supported:** Python, TypeScript, JavaScript, Go, Rust, C/C++, Java/Kotlin, C#, Ruby, PHP, Swift, Dart, and Zig.
+
+*Looking for the architecture, MCP tool groups, Section 2 schemas, or CLI commands? See the [Technical Reference](#technical-reference) below. Are you an AI coding agent working in or with this repository? Start with [AGENTS.md](AGENTS.md).*
+
+---
+
+## Technical Reference
+
+Trammel (`v4.7.0`) is the **multi-file decomposition, isolated verification, causal receipt, failure-capsule/rollback, and seam-defect engine** in the IronAdamant suite. It ships as one std-only Rust binary (`trammel`, `trammel-mcp`) with **zero third-party dependencies** (`[dependencies]` empty; `Cargo.lock` contains strictly 1 package) and no network access.
+
+> **For AI coding agents:** See [AGENTS.md](AGENTS.md) for the single-file repo guide, module map, invariants, schemas, and commands; [SYSTEM_PROMPT.md](SYSTEM_PROMPT.md) and [docs/LLM_CONTRACT.md](docs/LLM_CONTRACT.md) for client prompts and JSON contracts.
+
+### What an agent gets
 
 | Call | What it saves the agent |
 |---|---|
-| `start_plan` / `decompose` | One call returns the files a goal touches, code in dependency order and then tests, each with a role and goal relevance. Name the files in the goal (or pass `files`) and the plan starts from them plus a few direct neighbours. Worth it for multi-file changes and handoffs; for a one-file edit, just edit. |
-| `verify_step` | "Does this commit pass?" before a push, a merge or a hand-back, with no plan needed: `ref: "HEAD"` runs the tests on a clean checkout of the commit (tracked files, line endings as a fresh checkout makes them), and no `ref` tests the working tree as it is, both in a copy, never in your tree. `verify_fix: true` runs two-phase causal proof (`PRE_FIX_RED` on clean `base_ref`, then `POST_FIX_GREEN` on the patched tree, rejecting tautological passes as `NON_CAUSAL_TEST_FAIL`); `preflight_uncommitted: true` refuses detached-HEAD worktrees. Every run emits a uniform 5-state `tool_ledger` (`PASS\|FAIL\|NOT_INSTALLED\|UNSUPPORTED_ENV\|NOT_RUN`), parses `test_counts` (`executed`/`passed`/`skipped`, failing closed on 0 executed tests or unexpected skips), and keeps a receipt keyed by the exact tree, the command and the environment, carrying `evidence` for Adsertio. The same question asked again is answered from the receipt at once (`stored`, with when it ran); `rerun: true` runs it again. The reply says `PASS` or `FAIL` in `summary`, each failed test with its message, where the copy is and how deep its build paths go, and what the run left behind. The copy and its cargo target dir are kept, so a second run rebuilds only what changed. `edits` checks files before you write them; `plan_id` and `step_id` also store the outcome on a plan step. A call blocks until the run ends (`timeout_s`, default 300, at most six hours); `waitSeconds` returns a `job_id` early for `job_status`. The test command and everything it starts are stopped together when the run ends, times out or is cancelled. |
-| `record_attempt` / `rollback_step` | Snapshot tracked vs. newly created files strictly inside a step's declared `files`, store a validated `<=12`-line `FailureCapsule` (`failure_class`, `next_role`, `brief_attribution_checked: true`), evaluate the 3-question Stagnation Circuit Breaker after Gen 2 failure (`HALT_ESCALATE`), and safely restore only scoped tracked files (`git restore --source=HEAD --staged --worktree`) and remove only worker-created untracked files (never `git reset --hard`). |
-| `emit_seam_defect` | Emit a cross-wave `SEAM_DEFECT_SIGNAL` against frozen seam contracts attached on `start_plan`, reopening affected upstream steps once (`reopen_count <= 1`) and halting with `HALT_ESCALATE` on a second signal for the same `seam_id`. |
-| `find_receipt` | "Did suite X pass on commit Y?" for a reviewer, without running anything: the receipts for a commit (or the working tree) and a command, each with passed or failed, when it ran, and its evidence pointer. |
-| `decompose` read cost | Each step says how much it makes an agent read (`read.tokens`, from the files on disk), so a lead can slice a builder's work to fit its context. |
-| `get_plan` / `resume` / `add_note` | A saved plan with step status, claims, each step's last verify outcome, and the previous agent's notes: how a new session or a sub-agent picks up work cold. `resume` also names the first step without a passing verify. |
-| `add_constraint` / `get_constraints` | Rules and known-bad approaches that every later agent reads before editing. |
-| `claim_step` / `available_steps` / `record_steps` | Several agents on one plan without doing the same step twice. Claims expire after 10 minutes. |
-| `complete_plan` / `get_recipe` | A strategy that worked, matched to later goals by text similarity. `complete_plan` with `verify: true` and `note` tests, leaves the handoff note and closes the plan in one call. |
+| `start_plan` / `decompose` | One call returns the files a goal touches, code in dependency order and then tests, each with a role, goal relevance, and `read.tokens` budget. Name files in the goal (or pass `files`) to seed from them plus direct neighbors; optionally attach frozen `seam_contracts` (`seam_refs`) on wave steps. |
+| `verify_step` | "Does this commit pass?" with no plan required: `ref: "HEAD"` tests a clean checkout of the commit; omitting `ref` tests the working tree — always in an isolated copy (`<temp>/trv/...`), never mutating your tree. `verify_fix: true` runs two-phase causal proof (`PRE_FIX_RED` on clean `base_ref` → `POST_FIX_GREEN` on the patched tree, rejecting tautological base passes as `NON_CAUSAL_TEST_FAIL`); `preflight_uncommitted: true` refuses detached-HEAD worktrees (`PA-06`). Every run emits a uniform 5-state `tool_ledger` (`PASS\|FAIL\|NOT_INSTALLED\|UNSUPPORTED_ENV\|NOT_RUN`), parses denominator-honest `test_counts` (`executed`/`passed`/`skipped`, failing closed on 0 executed tests or unexpected skips), and stores a receipt carrying `evidence` for Adsertio (`stored` on repeat calls; `rerun: true` forces re-execution). Blocks up to `timeout_s` (default 300, max 6 h) or returns early with `waitSeconds` + `job_id` for `job_status`; kills the whole process group on completion/timeout/cancel. |
+| `record_attempt` / `rollback_step` | Snapshots tracked vs. newly created files strictly inside a step's declared `files`; records a validated `<=12`-line `FailureCapsule` (`attempt`, `failure_class`, `next_role`, `brief_attribution_checked: true`, `failing_command`, `error_signature`, `causal_fact`, `forbidden_dead_end`, `guardrail`, optional `target_scope`); enforces the 3-Question Stagnation Circuit Breaker after Gen 2 failure (`HALT_ESCALATE`); and safely restores only scoped tracked files (`git --no-optional-locks restore --source=HEAD --staged --worktree`) and deletes only worker-created untracked files (never `git reset --hard` or `git clean -fd`). |
+| `emit_seam_defect` | Emits a cross-wave `SEAM_DEFECT_SIGNAL` against frozen seam contracts attached via `start_plan`, reopening affected upstream steps once (`reopen_count <= 1`) and halting with `HALT_ESCALATE` on a second signal for the same `seam_id`. |
+| `find_receipt` | "Did suite X pass on commit Y?" without running anything: returns matching receipts (pass/fail, timestamp, environment match, evidence pointer). |
+| `get_plan` / `resume` / `add_note` | Saved plan state, step claims, last verify outcomes, and handoff notes; `resume` identifies `next_step` (first step without a passing verify). |
+| `add_constraint` / `get_constraints` | Persistent rules and known-bad approaches surfaced to every later agent before editing. |
+| `claim_step` / `available_steps` / `record_steps` | Multi-agent step coordination with 10-minute claim TTLs. |
+| `complete_plan` / `get_recipe` | `complete_plan` with `verify: true` and `note` verifies, leaves a handoff note, closes the plan, and saves the strategy as a similarity-matched recipe (`explore` / `list_strategies` use live stored `trajectories` win rates). |
 
-## Install
+### Install
 
 ```bash
 npm i -g @iron_adamant/trammel        # puts trammel and trammel-mcp on PATH
-npx -y @iron_adamant/trammel mcp      # or run the MCP server without installing
+npx -y @iron_adamant/trammel mcp      # or run the MCP server directly
 ```
 
-Without npm, from a GitHub Release: `sh install.sh` (Linux or macOS, into `~/.local/bin`) or `install.ps1` (Windows, into `%LOCALAPPDATA%\trammel\bin`). From this checkout: `cargo build --release`, which builds `target/release/trammel` and `target/release/trammel-mcp`.
+Without npm, from a GitHub Release: `sh install.sh` (Linux/macOS, `~/.local/bin`) or `install.ps1` (Windows, `%LOCALAPPDATA%\trammel\bin`). From source: `cargo build --release --locked` produces `target/release/trammel` and `target/release/trammel-mcp`.
 
-## Use it from an MCP client
+### Connect an MCP client
 
-Claude Code:
+**Claude Code:**
 
 ```bash
 claude mcp add trammel -- npx -y @iron_adamant/trammel mcp
 ```
 
-Any client with a JSON config (Cursor, Claude Desktop, and others):
+**JSON config (Cursor, Claude Desktop, Windsurf, Cline, etc.):**
 
 ```json
 {
@@ -58,11 +95,11 @@ Any client with a JSON config (Cursor, Claude Desktop, and others):
 }
 ```
 
-The server speaks stdio (protocols `2026-07-28`, `2025-11-25`, `2025-06-18`, `2025-03-26`, `2024-11-05`) and works on the project in its working directory; every tool also takes `project_root`. `tools/list` shows 16 primary tools with full input schemas. Set `TRAMMEL_MCP_SURFACE=all` in the server's environment to list all 39, including the multi-agent, rollback, failure-capsule, and seam-defect tools.
+The server speaks stdio MCP (protocols `2026-07-28`, `2025-11-25`, `2025-06-18`, `2025-03-26`, `2024-11-05`) and targets its working directory by default (`project_root` overrides per call). `tools/list` shows **16 primary** tools with full input schemas. Set `TRAMMEL_MCP_SURFACE=all` to list **all 39** tools, including the multi-agent, rollback, failure-capsule, and seam-defect tools.
 
 ### Tool groups
 
-Every tool is in one group. Agents choose a project's groups in its AGENTS.md (see Choosing groups below); an operator can override with two variables in the server's `env`. Either way, an agent running several suite tools keeps only the parts it uses. They shape the MCP listing only; the CLI is unchanged.
+Every tool belongs to one group. Agents choose groups per project in `AGENTS.md` (or `GEMINI.md` fallback when `AGENTS.md` is absent); operators can override with `TRAMMEL_TOOLS` and `TRAMMEL_DISABLE`. Groups affect the MCP listing only; the CLI is unaffected.
 
 | Group | Tools | Overlaps with |
 |---|---|---|
@@ -72,13 +109,13 @@ Every tool is in one group. Agents choose a project's groups in its AGENTS.md (s
 | `recipes` | `save_recipe`, `get_recipe`, `list_recipes` | |
 | `constraints` | `add_constraint`, `get_constraints`, `deactivate_constraint`, `resolve_failure`, `failure_history` | |
 | `locks` | `claim_step`, `release_step`, `available_steps` | Chisel locks, CoordinationHub leases |
-| `notes` | `add_note` | wikifier journal notes |
+| `notes` | `add_note` | Wikifier journal notes |
 | `maintenance` | `prune_recipes`, `prune_plans`, `validate_recipes`, `usage_stats` | |
 
-- `TRAMMEL_TOOLS`: comma-separated groups and/or tool names to expose (plus `core`); `all` means everything. When set, it replaces the `TRAMMEL_MCP_SURFACE` default listing.
-- `TRAMMEL_DISABLE`: comma-separated groups and/or tool names to hide, applied after `TRAMMEL_TOOLS`. `core` cannot be disabled.
-- Case and spaces are ignored. An unknown name (or `core` in `TRAMMEL_DISABLE`) stops the server at startup with one line on stderr and exit code 2, so the client shows it as failed. A call to a hidden tool returns an error that says which variable or AGENTS.md line to change.
-- Precedence, per key: `TRAMMEL_TOOLS` over the AGENTS.md `tools` line, `TRAMMEL_DISABLE` over the `disable` line, then the built-in default.
+- `TRAMMEL_TOOLS`: comma-separated groups and/or tool names to expose (plus `core`); `all` exposes all 39 and replaces `TRAMMEL_MCP_SURFACE`.
+- `TRAMMEL_DISABLE`: comma-separated groups and/or tool names to hide, applied after `TRAMMEL_TOOLS` (`core` cannot be disabled).
+- Unknown names or `core` in env vars exit 2 at startup; invalid `AGENTS.md`/`GEMINI.md` lines warn in `initialize` and `status` and are ignored.
+- Precedence per key: env var beats file line, file line beats default.
 
 ```json
 {
@@ -94,7 +131,7 @@ Every tool is in one group. Agents choose a project's groups in its AGENTS.md (s
 
 ### Choosing groups
 
-Pick Trammel's groups for a project by adding a line to the project's own AGENTS.md (its root, next to `.git`). The server re-reads it on every request and tells the client the tool list changed, so no restart is needed.
+Add a `trammel:` line in the first `agent-tools` block of the project's root `AGENTS.md` (or `GEMINI.md` fallback when `AGENTS.md` is absent). Trammel re-reads it on every request and sends `notifications/tools/list_changed` without restarting:
 
 ````markdown
 ```agent-tools
@@ -104,64 +141,57 @@ trammel: disable locks, notes
 
 | Group | For | Turn it off when |
 |---|---|---|
-| `core` | start_plan, get_plan, resume, complete_plan, decompose, status | Never (always on). |
-| `plan` | alternative orderings, plan lists, merging, export, estimates | You only start, read and complete plans. |
-| `verify` | running the tests on a copy with your edits | You run the tests yourself every time. |
-| `recipes` | reusing strategies that worked for similar goals | Work is one-off and nothing repeats. |
-| `constraints` | rules and failure history every agent reads | The project keeps its rules elsewhere. |
-| `locks` | claims so several agents don't take the same step | One agent works on the project, or CoordinationHub manages leases. |
-| `notes` | handoff notes on a plan | One session does the whole job, or handoffs go through another tool (wikifier journal, CoordinationHub messages). |
-| `maintenance` | pruning old plans and recipes, usage counts | Almost always; turn it on to clean up a long-lived store. |
+| `core` | `start_plan`, `get_plan`, `resume`, `complete_plan`, `decompose`, `status` | Never (always on). |
+| `plan` | Alternative orderings, plan lists, merging, export, estimates, `emit_seam_defect` | You only start, read, and complete plans. |
+| `verify` | Running tests on a clean copy, receipts, `record_attempt`, `rollback_step` | You run tests yourself every time. |
+| `recipes` | Reusing strategies that worked for similar goals | Work is one-off and nothing repeats. |
+| `constraints` | Rules and failure history every agent reads | The project keeps rules elsewhere. |
+| `locks` | Step claims for multi-agent coordination | Single agent, or CoordinationHub manages leases. |
+| `notes` | Handoff notes on a plan | Single session, or handoffs go via Wikifier/CoordinationHub. |
+| `maintenance` | Pruning old plans/recipes, usage counts | Almost always; enable to clean a long-lived store. |
 
-Use `trammel: tools <groups>` instead to keep only what you name (plus `core`). Lists take group or tool names, separated by commas or spaces. A wrong name is ignored with a warning in the `initialize` instructions and in `status`; it never stops the server. `TRAMMEL_TOOLS` / `TRAMMEL_DISABLE` in the server's `env` override the matching line.
+`tools/list` sizes: default 17,554 bytes; `TRAMMEL_MCP_SURFACE=all` 31,405 (minus `locks` 29,343, minus `notes` 30,502, minus both 28,440); `TRAMMEL_TOOLS=core` 8,114; behind Mem-Harness with standard switches 16,503.
 
-`tools/list` sizes: default 17,554 bytes; with `TRAMMEL_MCP_SURFACE=all` 31,405, minus `locks` 29,343, minus `notes` 30,502, minus both 28,440; `TRAMMEL_TOOLS=core` 8,114; behind Mem-Harness with its usual switches 16,503.
+### What's new in v4.7.0 (Section 2 Evolution)
 
-A typical loop:
+- **Failure-Capsule clean-slate reset, safe path-scoped rollback & Stagnation Breaker (`src/capsule.rs`):** `record_attempt` and `rollback_step` enforce `<=12`-line structured `FailureCapsule` schemas, path-scoped rollback (never `git reset --hard` / `git clean -fd`), and automatic `HALT_ESCALATE` after Gen 2 stagnation.
+- **Cross-wave `SEAM_DEFECT_SIGNAL` & frozen seam refs (`src/seam.rs`):** `start_plan` attaches frozen `seam_contracts` as `seam_refs`; `emit_seam_defect` reopens upstream steps at most once (`reopen_count <= 1`) before `HALT_ESCALATE`.
+- **Two-phase causal `verify_fix` & `PA-06` detached-worktree guard (`src/verify_fix.rs`, `src/gitref.rs`):** Verifies `PRE_FIX_RED` on clean `base_ref` before `POST_FIX_GREEN` on the patched tree (rejecting `NON_CAUSAL_TEST_FAIL`) and fails closed on detached HEADs when `preflight_uncommitted: true`.
+- **Denominator honesty & 5-state `tool_ledger` (`src/testfail.rs`, `src/ledger.rs`):** Parses `executed`/`passed`/`skipped` across Cargo/libtest, pytest, unittest, Go, Jest, and TAP; fails closed on 0 executed tests or unexpected skips; emits uniform 5-state `tool_ledger` (`PASS`, `FAIL`, `NOT_INSTALLED`, `UNSUPPORTED_ENV`, `NOT_RUN`).
+- **Stored trajectories, `#153` read-side non-creation, lock-free git & doc parity:** `explore` and `list_strategies` use persisted trajectory win rates; all read-only tools guard store access with `Store::open_existing_shared` so untouched repos create zero `.trammel/` files (`#153`); every `git` spawn passes `--no-optional-locks` and `GIT_OPTIONAL_LOCKS=0` (`src/gitref.rs`); `GEMINI.md` fallback for `agent-tools`; automated `#190` doc parity (`16` primary / `39` total).
 
-1. `get_constraints` and `get_recipe` for anything learned earlier.
-2. `start_plan` with the goal. Keep the `plan_id`; each step in the reply has its `id`. Files the goal names that do not exist yet are `create` steps.
-3. For each step: edit, then `verify_step` with the changed files and the step's `plan_id` and `step_id`, so the outcome is stored on the step and a pass marks it `passed`. Fix and repeat until it passes. Read `left_behind` and `failed_tests` in the reply. If the same command already ran on this exact tree, the reply is that run's outcome with `stored` (`rerun: true` runs the tests anyway).
-4. Before you push, `verify_step` with `ref: "HEAD"` runs the tests on a clean checkout of the commit, as CI will see it, and keeps the receipt. A reviewer checks it with `find_receipt`.
-5. `complete_plan` with `verify: true` and `note` runs the tests, adds the handoff note and closes the plan in one call (a failure leaves it open). It saves the strategy as a recipe.
+### Typical agent loop & CLI quickstart
 
-For a three-step plan that is 1 + 3 + 1 = 5 calls: `start_plan`, one `verify_step` per step, `complete_plan`. Before this release the same loop took 8: `get_plan` for the step ids, and `verify_step`, `add_note` and `complete_plan` at the end.
+**MCP loop (5 calls for a 3-step plan):**
+1. `get_constraints` + `get_recipe` for prior knowledge.
+2. `start_plan` with the goal (keep `plan_id` and step `id`s; missing named files become `create` steps).
+3. Per step: edit, then `verify_step` with changed files, `plan_id`, and `step_id` (repeat until pass; inspect `failed_tests`, `left_behind`, `tool_ledger`).
+4. Before push: `verify_step` with `ref: "HEAD"` for a clean commit receipt (`find_receipt` lets reviewers check it without re-running).
+5. `complete_plan` with `verify: true` and `note` to verify, hand off, close, and save a recipe in one call.
 
-To hand off, `add_note` what you did and what is left, and give the next agent the `plan_id`; it calls `resume`, reads the notes, and starts at `next_step`, the first step without a passing verify. [SYSTEM_PROMPT.md](SYSTEM_PROMPT.md) is a fuller prompt for MCP clients. [docs/LLM_CONTRACT.md](docs/LLM_CONTRACT.md) is the JSON contract.
-
-## Use it from the command line
-
-Every tool is also a subcommand. Output is one JSON object on stdout; `--human` indents it.
+**CLI (one JSON object on stdout; add `--human` for indented output):**
 
 ```bash
-trammel doctor                                   # store path, languages, next steps
-trammel ready --json                             # one line: ready, state, summary, fix
-trammel verify_step --ref HEAD --test_cmd "cargo test"   # does HEAD pass? keeps a receipt
-trammel find_receipt --ref HEAD                  # did it pass? nothing runs
+trammel doctor                                            # store path, languages, next steps
+trammel ready --json                                      # one line: ready, state, summary, fix
+trammel verify_step --ref HEAD --test_cmd "cargo test"    # clean checkout verify + receipt
+trammel find_receipt --ref HEAD                           # lookup receipt without running tests
 trammel decompose --goal "add retries to the HTTP client" --project-root .
 trammel start_plan --goal "add retries to the HTTP client" --summary_only true
 trammel get_plan --plan_id 1
-trammel "refactor auth module" --dry-run         # plan only, nine orderings
-trammel "fix tests" --test-cmd pytest -x -q      # plan, then run the tests per ordering
+trammel "refactor auth module" --dry-run                  # plan only, nine orderings
+trammel "fix tests" --test-cmd pytest -x -q               # plan + verify per ordering
+trammel migrate                                           # one-way read-only import of legacy trammel.db
 ```
 
-`trammel ready` answers in well under a second, from the store file alone: `ready` is true whenever the store can be read (Trammel builds no index; `state` is `missing` before the first plan or verify creates the store), false with a `fix` for a store that does not parse (`damaged`) or an old `trammel.db` that needs `trammel migrate` (`stale`). Without `--json` it prints the summary and the fix.
+### How it works & configuration
 
-`trammel migrate` imports an old Python `trammel.db` into `.trammel/` and leaves the SQLite file in place.
+1. **Decompose:** Parses imports and symbols across 15 languages (vendored stele-context syntax core for Python + lossless `src/lang/code.rs` + hand-written extractors + `data/patterns.json` implicit rules), sorts code before tests, and scores goal relevance + `read.tokens`.
+2. **Explore:** Generates nine dependency-valid beam orderings (bottom-up, top-down, risk-first, etc.) scored with stored trajectory win rates.
+3. **Verify:** Maintains an incremental per-project verification copy at `<temp>/trv/<8 hex>/<slot>/t` with dedicated `CARGO_TARGET_DIR` (`.../<slot>/b`; `TRAMMEL_VERIFY_CACHE` overrides; Windows path-length guard warns at 240 and refuses past 259 with `path_too_long`). Uses a temporary git index + `checkout-index` for `ref` runs without touching your repo's index/HEAD/worktrees; kills the whole OS process group on exit/timeout/cancel (`src/killtree.rs`).
+4. **Constrain & Remember:** Persists rules, failures, capsules, seam contracts, receipts, and recipes in `.trammel/` under a file lock.
 
-## How it works
-
-1. **Decompose.** Parse the project's imports and symbols, add edges inferred from naming and shared-state rules (`data/patterns.json`), sort files by dependency, and score each file's relevance to the goal. When the goal names files (paths, `game.rs`, `` `timeline` ``, `app::sight`) or `files` is passed, the plan is those files plus their direct dependencies, dependents and tests from real imports, capped and ranked below them. Otherwise a whole-repo plan keeps the 15 most relevant files unless `expand_repo` is false. Code comes before tests.
-2. **Explore.** Nine orderings (bottom-up, top-down, risk-first, and others) of the same steps, for when the default order is not the one you want.
-3. **Verify.** Bring a copy of the project (in a git repo, the files git would commit; ignored build output and data stay behind) up to date, rewriting only files that differ, apply the edits, check syntax, run the test command with the copy's own `CARGO_TARGET_DIR`, and report pass or fail with capped output, `elapsed_s`, and `timed_out` when the limit was hit. With `ref`, the copy is a clean checkout of that commit instead: git reads the commit into a temporary index and `checkout-index` writes it with `.gitattributes` and this repository's line-ending settings, so the project's index, HEAD and worktree list are not touched. The copy lives at `<temp>/trv/<8 hex>/<slot>/t`, its build output at `.../<slot>/b` (`TRAMMEL_VERIFY_CACHE=<dir>` moves it, `0` makes a fresh copy each time). `copy.longest_path` estimates the longest path a build creates there: the deepest copied file, or for a cargo project the target dir plus cargo's incremental files for the longest crate name (about 118 characters plus the name). On Windows the reply warns from 240 characters and refuses past 259 with `path_too_long`. After the run `left_behind` lists what the run created, changed or deleted in the copy (build output under `target`, `node_modules` and other generated folders does not count), and marks a change of line endings only; the next run restores the copy. A failed run lists `failed_tests` with each test's message (cargo, unittest, pytest, go test, Jest), up to 8 tests of 400 characters each.
-4. **Constrain.** Store rules and failures so later agents see them.
-5. **Remember.** Save a successful strategy; `get_recipe` matches later goals by a text blend (trigram cosine, word Jaccard, substring).
-
-State lives in `.trammel/` in the project. Several processes can share it; writes take a file lock.
-
-## Configuration
-
-Optional. `.trammel.json` in the project root (or `[tool.trammel]` in `pyproject.toml`):
+Optional `.trammel.json` (or `[tool.trammel]` in `pyproject.toml`):
 
 ```json
 {
@@ -173,80 +203,54 @@ Optional. `.trammel.json` in the project root (or `[tool.trammel]` in `pyproject
 }
 ```
 
-`verify_step` takes its test command from the call's `test_cmd`, then this file, then the language default (`python -m unittest`, `cargo test`, `npm test`, `go test ./...`, and so on), and its time limit from `timeout_s`, then `verify_timeout_s`, then 300 seconds. A run may take up to six hours (21600 seconds); the call blocks until it ends, or returns a `job_id` early with `waitSeconds`. `TRAMMEL_TELEMETRY=1` records local usage counts; nothing leaves the machine.
+### Benchmarks
 
-## Benchmarks
-
-Figures below were measured, not estimated. They are recorded in `bench/recorded_rust.json`: Linux 6.12.94 x86_64, 4 vCPU Intel Xeon, 15.6 GB, rustc 1.99.1, 2026-11-03. rich is the 13.9.4 git tag (190 `.py` files) and flask the 3.1.0 sdist (83 `.py` files), used only as sample projects to analyse. Startup and cold MCP rows are 10 runs, the flask full run is 3, every other row is 7. Values are medians in milliseconds.
+Measured in `bench/recorded_rust.json` (Linux 6.12.94 x86_64, 4 vCPU Xeon, 15.6 GB, rustc 1.99.1, 2026-11-03; rich 13.9.4 and flask 3.1.0 sample corpora; medians in ms). CI enforces startup floors via `examples/bench_gate.rs` (20 / 20 / 25 ms vs <1 ms medians) and Mann-Whitney regression testing via `cargo test --lib benchstat`.
 
 | Benchmark | Rust median (ms) |
 |---|---:|
-| CLI `--version` | 0.70 |
-| CLI `--help` | 0.71 |
-| CLI dry-run rich | 19.89 |
-| CLI dry-run flask | 10.41 |
-| CLI dry-run trammel-src | 11.87 |
-| CLI full flask, test command `true` | 28.44 |
-| MCP primary `initialize` | 0.94 |
-| MCP primary `tools/list` | 0.10 |
-| MCP all `initialize` | 0.94 |
-| MCP all `tools/list` | 0.32 |
-| MCP status, empty store | 0.16 |
-| MCP estimate rich | 1.01 |
-| MCP decompose rich | 20.85 |
-| MCP decompose rich, summary only | 19.76 |
-| MCP decompose flask | 8.81 |
-| MCP explore rich, 3 beams | 20.29 |
-| MCP start_plan rich | 20.60 |
-| MCP get_plan | 0.54 |
-| MCP resume | 0.49 |
-| MCP verify_step, rich import | 135.34 |
-| MCP verify_step, Trammel unit tests | 2767.64 |
-| MCP record_steps | 1.65 |
-| MCP add_constraint | 0.94 |
-| MCP get_constraints | 0.24 |
-| MCP export_plan | 0.58 |
-| MCP complete_plan | 1.14 |
-| MCP get_recipe | 0.53 |
-| MCP list_plans | 0.34 |
-| MCP status after the flow | 0.26 |
-| MCP VmHWM after the flow (MB) | 8.09 |
+| CLI `--version` / `--help` | 0.70 / 0.71 |
+| CLI dry-run rich / flask / trammel-src | 19.89 / 10.41 / 11.87 |
+| MCP primary `initialize` / `tools/list` | 0.94 / 0.10 |
+| MCP all `initialize` / `tools/list` | 0.94 / 0.32 |
+| MCP status (empty store) / estimate rich | 0.16 / 1.01 |
+| MCP decompose rich / flask | 20.85 / 8.81 |
+| MCP explore rich (3 beams) / start_plan rich | 20.29 / 20.60 |
+| MCP get_plan / resume / complete_plan | 0.54 / 0.49 / 1.14 |
+| MCP verify_step (rich import / Trammel unit tests) | 135.34 / 2767.64 |
+| MCP VmHWM after full flow (MB) | 8.09 |
 
-`tools/list` payload, one measurement of the JSON line when these were recorded: primary 3,340 bytes and 12 tools, all 8,777 bytes and 32 tools. This x86_64 release build is `trammel` 2,131,840 bytes and `trammel-mcp` 2,032,264 bytes. Since those runs, `tools/list` carries full input schemas, so its payload is larger; [MIGRATION.md](MIGRATION.md) has the current sizes.
+### Coming from Python 3.x
 
-Two checks keep a release from getting slower. The startup floor in `examples/bench_gate.rs` fails a build whose `--version`, `--help` or MCP `initialize` median is at or above a fixed floor (20, 20 and 25 ms; the recorded medians are under 1 ms). It starts nothing but the Rust binary. The regression rule (an A/A run passes, an injected slowdown fails, no percentage tolerance) is `cargo test --lib benchstat`.
+Trammel 3.15.3 was the last Python release (frozen, unsupported, and not part of this repository; notes in [docs/PYTHON_CHANGELOG.md](docs/PYTHON_CHANGELOG.md)). Use `trammel migrate` to import an old `trammel.db`. See [MIGRATION.md](MIGRATION.md) for every difference.
 
-## Coming from the Python version
-
-Trammel 3.15.3 was the last Python release. Python releases still on PyPI are frozen, unsupported and not part of this repository; their release notes are in [docs/PYTHON_CHANGELOG.md](docs/PYTHON_CHANGELOG.md). The commands, the 12 primary tool names of 3.x (4.x adds `add_note`), the nine beam names, the 15 languages, `.trammel.json`, `trammel.plan` exports, and the 10 minute claim are unchanged. `trammel migrate` imports an old store. [MIGRATION.md](MIGRATION.md) lists every difference, each marked as an intentional change, a bug fixed from Python, or not supported.
-
-## Development
+### Build, lint, test & repo checks
 
 ```bash
-cargo test --locked                       # library, CLI, MCP, and repo-check tests
-cargo run --example check_zero_deps       # Cargo.lock names only trammel
-cargo run --example check_no_todos        # no TODO or FIXME left in src/
-cargo run --example check_syntax_core     # vendored parser files match the manifest
-cargo build --release
+cargo fmt --check
+cargo test --locked                       # library, CLI, MCP, doc-parity, and legacy guards
+cargo clippy --locked --all-targets -- -D warnings
+cargo run --example check_zero_deps       # Cargo.lock names strictly 1 package (trammel)
+cargo run --example check_no_todos        # zero TODO / FIXME in src/
+cargo run --example check_syntax_core     # vendored stele syntax core matches scripts/syntax_core_manifest.txt
+cargo build --release --locked
 cargo run --release --example bench_gate -- target/release/trammel
 ```
 
-CI runs these on Linux, macOS, and Windows. The crate has no dependencies and `[dependencies]` stays empty; the repo checks are std-only Rust too. [AGENTS.md](AGENTS.md) maps the modules and explains how to add a language or a tool.
-
 | Path | Contents |
 |---|---|
-| `src/` | Library and the `trammel` / `trammel-mcp` binaries |
-| `examples/` | Repo checks and the benchmark gate |
-| `schemas/` | Result schema per MCP tool |
+| `src/` | Library and `trammel` / `trammel-mcp` binaries |
+| `examples/` | Std-only Rust repo checks (`check_zero_deps`, `check_no_todos`, `check_syntax_core`) and `bench_gate` |
+| `schemas/` | JSON result schema per MCP tool (all 39) |
 | `data/patterns.json` | Implicit-edge rules, embedded at compile time |
-| `tests/`, `parity/fixtures/` | Rust tests, sample projects, decompose golden |
-| `npm/` | The npm wrapper and six platform packages |
-| `bench/` | Recorded Rust timings |
+| `tests/`, `parity/fixtures/` | Rust test suites, archetypes, and decompose goldens |
+| `npm/`, `bench/` | npm wrapper + 6 platform packages; recorded Rust timings |
 
-Releases: a `v*` tag runs `.github/workflows/release.yml`, which checks that the tag matches the version in Cargo.toml, the npm packages and server.json, builds six binaries (Linux musl, macOS, and Windows, each x64 and arm64), uploads them with `SHA256SUMS`, and publishes the npm packages. `scripts/release.sh` checks the version and prints the tag command; it does not publish. To cut a tag and a GitHub Release without publishing to npm, set the repository variable `NPM_PUBLISH` to `false` before tagging, then run the Release workflow by hand with that tag later (and remove the variable). `server.json` is the MCP Registry manifest for `io.github.IronAdamant/trammel`. Changes are in [CHANGELOG.md](CHANGELOG.md).
+Trammel works standalone and composes cleanly at the MCP layer with [Stele Context](https://github.com/IronAdamant/stele-context), [Wikifier](https://github.com/IronAdamant/wikifier), and [Chisel](https://github.com/IronAdamant/Chisel).
 
-Trammel works on its own. With [Stele](https://github.com/IronAdamant/stele-context) and [Chisel](https://github.com/IronAdamant/Chisel) the three meet at the MCP layer, with no code dependency between them.
+### Documentation & license
 
-## License
+- **[AGENTS.md](AGENTS.md)** — Single-file agent guide (architecture map, hard invariants, Section 2 schemas, checks, gotchas)
+- [SYSTEM_PROMPT.md](SYSTEM_PROMPT.md), [docs/LLM_CONTRACT.md](docs/LLM_CONTRACT.md), [MIGRATION.md](MIGRATION.md), [CHANGELOG.md](CHANGELOG.md)
 
 MIT. See [LICENSE](LICENSE).
