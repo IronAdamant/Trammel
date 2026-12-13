@@ -2,6 +2,15 @@
 
 Older Python releases (3.x and before) are frozen and unsupported and are not part of this repository. Notes below 4.0.0 describe that package. Its release notes are also in [docs/PYTHON_CHANGELOG.md](docs/PYTHON_CHANGELOG.md) and `LLM_Development.md`.
 
+## 4.7.0 - 2026-12-13
+
+Section 2 evolution (clean-room std-only Rust, zero third-party crates):
+
+- **Failure-Capsule clean-slate reset, safe path-scoped rollback & Stagnation Breaker (`record_attempt`, `rollback_step`).** Snapshots tracked vs. newly created files strictly inside a step's declared `files`; rolls back tracked files via `git --no-optional-locks restore --source=HEAD --staged --worktree -- <tracked>` and removes only worker-created untracked files (never `git reset --hard`), preserving unrelated dirty files and pre-existing untracked files byte-identically. Stores validated `<=12`-line `FailureCapsule` records (`attempt`, `failure_class`, `next_role`, `brief_attribution_checked: true`, `failing_command`, `error_signature`, `causal_fact`, `forbidden_dead_end`, `guardrail`, optional `target_scope`) and enforces the 3-Question Stagnation Circuit Breaker after Gen 2 failure (`HALT_ESCALATE`).
+- **Cross-wave `SEAM_DEFECT_SIGNAL` (`emit_seam_defect`) & frozen seam contract refs.** `start_plan` accepts optional `seam_contracts` attached as frozen `seam_refs` on matching wave steps; `emit_seam_defect` re-opens affected upstream steps once (`reopen_count <= 1`) and halts with `HALT_ESCALATE` on a second defect for the same `seam_id`.
+- **Two-phase `verify_fix`, `PA-06` detached-worktree guard, denominator honesty & 5-state `tool_ledger`.** `verify_step` with `verify_fix: true` runs Phase 1 on clean `base_ref` (`PRE_FIX_RED`), rejects tautological green-on-base as `NON_CAUSAL_TEST_FAIL`, then runs Phase 2 on the patched tree (`POST_FIX_GREEN`) into one causal receipt. `preflight_uncommitted: true` fails closed inside detached-HEAD worktrees or ref checkouts (`PA-06`). `src/testfail.rs` parses `executed`/`passed`/`skipped` counts across Cargo/libtest, pytest, unittest, Go, Jest, and TAP, failing closed on `executed == 0` or unexpected skips. Receipts and verify replies emit the uniform 5-state `tool_ledger` (`PASS|FAIL|NOT_INSTALLED|UNSUPPORTED_ENV|NOT_RUN`).
+- **Stored trajectories, `#153` read-side non-creation, lock-free git & doc parity.** `explore` and `list_strategies` now read actual stored `trajectories` win rates instead of empty maps / `0/0`. All read-only tools guard store access with `Store::open_existing_shared` so untouched repos create zero `.trammel/` files (`#153`). Every `git` invocation passes `--no-optional-locks` and `GIT_OPTIONAL_LOCKS=0`. Refreshed docs (`16` primary / `39` total tools) and added automated doc-parity tests (`#190`).
+
 ## 4.6.1 - 2026-11-29
 
 The old Python implementation is gone from this repository's checks and documents. The binary behaves exactly as 4.6.0; no Rust code in `src/` changed except a doc comment in `src/canon.rs` and `src/migrate.rs`, and one redundant half of a comparison in `src/benchstat.rs` (see below).

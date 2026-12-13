@@ -5,9 +5,9 @@ use crate::canon::{self, canonical};
 use crate::hash::sha256_hex;
 use crate::json::{self, Value};
 use crate::similarity::{concept_similarity, concept_terms, goal_similarity};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File, OpenOptions};
-use std::io::{Seek, SeekFrom, Write};
+use std::io::{ErrorKind, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -15,35 +15,54 @@ const SCHEMA: i64 = 1;
 
 pub struct Store {
     dir: PathBuf,
-    _lock: File,
+    _lock: Option<File>,
     doc: Value,
     dirty: bool,
 }
 
 impl Store {
+    /// Whether a store snapshot or journal already exists on disk (`#153`).
+    pub fn exists(dir: &Path) -> bool {
+        dir.join("store").is_file() || dir.join("journal").is_file()
+    }
+
     pub fn open(dir: &Path) -> Result<Store, String> {
         fs::create_dir_all(dir).map_err(|e| e.to_string())?;
         let lock_path = dir.join("lock");
-        let lock = OpenOptions::new().create(true).read(true).write(true).open(&lock_path).map_err(|e| e.to_string())?;
+        let lock = OpenOptions::new().create(true).truncate(false).read(true).write(true).open(&lock_path).map_err(|e| e.to_string())?;
         lock.lock().map_err(|e| e.to_string())?;
         let mut doc = read_snapshot(&dir.join("store"));
         apply_journal(&dir.join("journal"), &mut doc);
         if canon::get(&doc, "schema_version").is_none() {
             doc = empty_doc();
         }
-        Ok(Store { dir: dir.to_path_buf(), _lock: lock, doc, dirty: false })
+        Ok(Store { dir: dir.to_path_buf(), _lock: Some(lock), doc, dirty: false })
     }
 
     pub fn open_shared(dir: &Path) -> Result<Store, String> {
-        if !dir.join("store").is_file() && !dir.join("journal").is_file() {
+        if !Self::exists(dir) {
             return Store::open(dir);
         }
-        let lock_path = dir.join("lock");
-        let lock = OpenOptions::new().create(true).read(true).write(true).open(&lock_path).map_err(|e| e.to_string())?;
-        lock.lock_shared().map_err(|e| e.to_string())?;
+        let lock = match OpenOptions::new().create(true).truncate(false).read(true).write(true).open(dir.join("lock")) {
+            Ok(file) => {
+                file.lock_shared().map_err(|e| e.to_string())?;
+                Some(file)
+            }
+            Err(err) if matches!(err.kind(), ErrorKind::PermissionDenied | ErrorKind::ReadOnlyFilesystem) => None,
+            Err(err) => return Err(err.to_string()),
+        };
         let mut doc = read_snapshot(&dir.join("store"));
         apply_journal(&dir.join("journal"), &mut doc);
         Ok(Store { dir: dir.to_path_buf(), _lock: lock, doc, dirty: false })
+    }
+
+    /// Open an existing store with a shared lock, or return `Ok(None)` without
+    /// creating `.trammel/` or any lockfile (`#153` read-side non-creation).
+    pub fn open_existing_shared(dir: &Path) -> Result<Option<Store>, String> {
+        if !Self::exists(dir) {
+            return Ok(None);
+        }
+        Self::open_shared(dir).map(Some)
     }
 
     pub fn save(&mut self) -> Result<(), String> {
@@ -175,6 +194,23 @@ impl Store {
         self.rows("trajectories").into_iter().filter(|row| canon::get(row, "plan_id").and_then(canon::as_i64) == Some(plan_id)).cloned().collect()
     }
 
+    /// Aggregate `(successes, failures)` per beam strategy variant across all
+    /// stored trajectories (`Bonus #14`).
+    pub fn strategy_stats(&self) -> BTreeMap<String, (i64, i64)> {
+        let mut out: BTreeMap<String, (i64, i64)> = BTreeMap::new();
+        for row in self.rows("trajectories") {
+            let Some(variant) = canon::get(row, "variant").and_then(canon::as_str) else { continue };
+            if variant.is_empty() { continue; }
+            let entry = out.entry(variant.to_string()).or_insert((0, 0));
+            if canon::get(row, "success").and_then(canon::as_bool) == Some(true) {
+                entry.0 += 1;
+            } else {
+                entry.1 += 1;
+            }
+        }
+        out
+    }
+
     /// Delete plans last updated more than `max_age_days` ago, with their
     /// steps, notes, trajectories and plan constraints. `status` None means
     /// any status. Returns how many plans went.
@@ -186,7 +222,7 @@ impl Store {
         }).filter_map(|row| canon::get(row, "id").and_then(canon::as_i64)).collect();
         if doomed.is_empty() { return 0; }
         self.table_mut("plans").retain(|row| !canon::get(row, "id").and_then(canon::as_i64).map(|id| doomed.contains(&id)).unwrap_or(false));
-        for table in ["steps", "notes", "trajectories", "constraints"] {
+        for table in ["steps", "notes", "trajectories", "constraints", "attempts", "seam_defects"] {
             self.table_mut(table).retain(|row| !canon::get(row, "plan_id").and_then(canon::as_i64).map(|id| doomed.contains(&id)).unwrap_or(false));
         }
         self.touch();
@@ -264,6 +300,11 @@ impl Store {
             let rows = self.table_mut("steps");
             if let Some(row) = rows.iter_mut().find(|row| canon::get(row, "id").and_then(canon::as_i64) == Some(id)) {
                 canon::insert(row, "status", Value::string(status));
+                for extra in ["wave", "seam_refs", "files"] {
+                    if let Some(val) = canon::get(incoming, extra).cloned() {
+                        canon::insert(row, extra, val);
+                    }
+                }
                 n += 1;
             } else {
                 unknown.push(id);
@@ -276,6 +317,193 @@ impl Store {
     /// Whether `step_id` is a step of `plan_id`.
     pub fn has_step(&self, plan_id: i64, step_id: i64) -> bool {
         self.rows("steps").iter().any(|row| canon::get(row, "id").and_then(canon::as_i64) == Some(step_id) && canon::get(row, "plan_id").and_then(canon::as_i64) == Some(plan_id))
+    }
+
+    /// Return a cloned step row belonging to `plan_id`.
+    pub fn get_step(&self, plan_id: i64, step_id: i64) -> Option<Value> {
+        self.rows("steps")
+            .into_iter()
+            .find(|row| canon::get(row, "id").and_then(canon::as_i64) == Some(step_id) && canon::get(row, "plan_id").and_then(canon::as_i64) == Some(plan_id))
+            .cloned()
+    }
+
+    /// Declared relative files for `(plan_id, step_id)`: `files` array if set,
+    /// plus the step's primary `file` path.
+    pub fn step_declared_files(&self, plan_id: i64, step_id: i64) -> Vec<String> {
+        let Some(step) = self.get_step(plan_id, step_id) else { return Vec::new() };
+        let mut out = Vec::new();
+        if let Some(items) = canon::get(&step, "files").and_then(canon::as_array) {
+            for item in items {
+                if let Some(s) = canon::as_str(item) {
+                    if !s.is_empty() && !out.iter().any(|x| x == s) { out.push(s.to_string()); }
+                }
+            }
+        }
+        if let Some(file) = canon::get(&step, "file").and_then(canon::as_str) {
+            if !file.is_empty() && !out.iter().any(|x| x == file) { out.push(file.to_string()); }
+        }
+        out
+    }
+
+    /// Update one metadata field on a step belonging to `plan_id`.
+    pub fn set_step_field(&mut self, plan_id: i64, step_id: i64, key: &str, value: Value) -> bool {
+        let rows = self.table_mut("steps");
+        let Some(row) = rows.iter_mut().find(|row| canon::get(row, "id").and_then(canon::as_i64) == Some(step_id) && canon::get(row, "plan_id").and_then(canon::as_i64) == Some(plan_id)) else {
+            return false;
+        };
+        canon::insert(row, key, value);
+        self.touch();
+        true
+    }
+
+    /// Append a step attempt / FailureCapsule record and return its id.
+    pub fn add_attempt(&mut self, mut record: Value) -> i64 {
+        let id = self.next_id("attempt");
+        canon::insert(&mut record, "id", Value::Int(id));
+        if canon::get(&record, "created").is_none() {
+            canon::insert(&mut record, "created", Value::Float(now_secs()));
+        }
+        self.table_mut("attempts").push(record);
+        self.touch();
+        id
+    }
+
+    /// Replace an existing attempt row by id.
+    pub fn update_attempt(&mut self, attempt_id: i64, updated: Value) -> bool {
+        let rows = self.table_mut("attempts");
+        let Some(slot) = rows.iter_mut().find(|r| canon::get(r, "id").and_then(canon::as_i64) == Some(attempt_id)) else {
+            return false;
+        };
+        *slot = updated;
+        self.touch();
+        true
+    }
+
+    /// Attempts recorded for `(plan_id, step_id)`, oldest first.
+    pub fn step_attempts(&self, plan_id: i64, step_id: i64) -> Vec<Value> {
+        self.rows("attempts")
+            .into_iter()
+            .filter(|r| canon::get(r, "plan_id").and_then(canon::as_i64) == Some(plan_id) && canon::get(r, "step_id").and_then(canon::as_i64) == Some(step_id))
+            .cloned()
+            .collect()
+    }
+
+    /// Attach frozen seam contract refs to a plan and matching steps.
+    pub fn attach_seam_contracts(&mut self, plan_id: i64, contracts: &[Value]) -> usize {
+        if contracts.is_empty() { return 0; }
+        if let Some(plan) = self.table_mut("plans").iter_mut().find(|r| canon::get(r, "id").and_then(canon::as_i64) == Some(plan_id)) {
+            canon::insert(plan, "seam_contracts", Value::Array(contracts.to_vec()));
+        }
+        let mut attached = 0usize;
+        for row in self.table_mut("steps").iter_mut() {
+            if canon::get(row, "plan_id").and_then(canon::as_i64) != Some(plan_id) { continue; }
+            let step_id = canon::get(row, "id").and_then(canon::as_i64);
+            let step_file = canon::get(row, "file").and_then(canon::as_str).map(crate::walk::norm_slash);
+            let mut matched = Vec::new();
+            for c in contracts {
+                let ids_match = canon::get(c, "step_ids").and_then(canon::as_array)
+                    .map(|arr| step_id.map(|sid| arr.iter().filter_map(canon::as_i64).any(|x| x == sid)).unwrap_or(false))
+                    .unwrap_or(false);
+                let files_match = canon::get(c, "files").and_then(canon::as_array)
+                    .map(|arr| step_file.as_deref().map(|sf| arr.iter().filter_map(canon::as_str).any(|f| crate::walk::norm_slash(f) == sf)).unwrap_or(false))
+                    .unwrap_or(false);
+                let applies_all = canon::get(c, "step_ids").is_none() && canon::get(c, "files").is_none();
+                if ids_match || files_match || applies_all {
+                    let mut slim = c.clone();
+                    if canon::get(&slim, "frozen").is_none() {
+                        canon::insert(&mut slim, "frozen", Value::Bool(true));
+                    }
+                    matched.push(slim);
+                }
+            }
+            if !matched.is_empty() {
+                if let Some(wave) = canon::get(&matched[0], "wave").cloned() {
+                    if canon::get(row, "wave").is_none() { canon::insert(row, "wave", wave); }
+                }
+                canon::insert(row, "seam_refs", Value::Array(matched));
+                attached += 1;
+            }
+        }
+        self.touch();
+        attached
+    }
+
+    /// Prior `SEAM_DEFECT_SIGNAL` rows recorded for `(plan_id, seam_id)`.
+    pub fn seam_defects_for(&self, plan_id: i64, seam_id: &str) -> Vec<Value> {
+        self.rows("seam_defects")
+            .into_iter()
+            .filter(|r| canon::get(r, "plan_id").and_then(canon::as_i64) == Some(plan_id) && canon::get(r, "seam_id").and_then(canon::as_str) == Some(seam_id))
+            .cloned()
+            .collect()
+    }
+
+    /// Persist one `SEAM_DEFECT_SIGNAL` record and return its id.
+    pub fn add_seam_defect(&mut self, mut record: Value) -> i64 {
+        let id = self.next_id("seam_defect");
+        canon::insert(&mut record, "id", Value::Int(id));
+        if canon::get(&record, "created").is_none() {
+            canon::insert(&mut record, "created", Value::Float(now_secs()));
+        }
+        self.table_mut("seam_defects").push(record);
+        self.touch();
+        id
+    }
+
+    /// Re-open upstream steps matching `explicit_ids`, `affected_paths`, or
+    /// `seam_id` refs back to `pending` so upstream work can revise a broken seam.
+    pub fn reopen_steps_for_seam(
+        &mut self,
+        plan_id: i64,
+        seam_id: &str,
+        explicit_ids: Option<&[i64]>,
+        affected_paths: &[String],
+        reopen_count: i64,
+    ) -> Vec<i64> {
+        let norm_paths: BTreeSet<String> = affected_paths.iter().map(|p| crate::walk::norm_slash(p)).collect();
+        let mut reopened = Vec::new();
+        for row in self.table_mut("steps").iter_mut() {
+            if canon::get(row, "plan_id").and_then(canon::as_i64) != Some(plan_id) { continue; }
+            let Some(sid) = canon::get(row, "id").and_then(canon::as_i64) else { continue };
+            let matches = match explicit_ids {
+                Some(ids) => ids.contains(&sid),
+                None => {
+                    let by_path = canon::get(row, "file").and_then(canon::as_str)
+                        .map(|f| norm_paths.contains(&crate::walk::norm_slash(f)))
+                        .unwrap_or(false);
+                    let by_seam = canon::get(row, "seam_refs").and_then(canon::as_array)
+                        .map(|arr| arr.iter().any(|c| canon::get(c, "seam_id").and_then(canon::as_str) == Some(seam_id)))
+                        .unwrap_or(false);
+                    by_path || by_seam
+                }
+            };
+            if matches {
+                if let Some(prev) = canon::get(row, "verification").cloned() {
+                    canon::insert(row, "prior_verification", prev);
+                }
+                if let Value::Object(fields) = row {
+                    fields.retain(|(k, _)| k != "verification");
+                }
+                canon::insert(row, "status", Value::string("pending"));
+                canon::insert(row, "claimed_by", Value::Null);
+                canon::insert(row, "claimed_at", Value::Null);
+                canon::insert(row, "reopened_by_seam", Value::string(seam_id));
+                canon::insert(row, "reopen_count", Value::Int(reopen_count));
+                canon::insert(row, "frozen_seam_invalidated", Value::Bool(true));
+                reopened.push(sid);
+            }
+        }
+        if !reopened.is_empty() {
+            let steps: Vec<Value> = self.rows("steps").into_iter().filter(|r| canon::get(r, "plan_id").and_then(canon::as_i64) == Some(plan_id)).cloned().collect();
+            let total = steps.len() as i64;
+            let current = next_unverified(&steps).and_then(|s| canon::get(s, "step_index")).and_then(canon::as_i64).unwrap_or(total);
+            if let Some(plan) = self.table_mut("plans").iter_mut().find(|r| canon::get(r, "id").and_then(canon::as_i64) == Some(plan_id)) {
+                canon::insert(plan, "status", Value::string("running"));
+                canon::insert(plan, "current_step", Value::Int(current));
+                canon::insert(plan, "updated", Value::Float(now_secs()));
+            }
+            self.touch();
+        }
+        reopened
     }
 
     /// Keep the latest verify_step outcome on a step (`verification`). A pass
@@ -527,10 +755,10 @@ impl Store {
             let status = canon::get(row, "status").and_then(canon::as_str).unwrap_or("pending");
             if status != "pending" && status != "running" { return false; }
             if !step_deps(row).iter().all(|dep| done.contains(dep)) { return false; }
-            match (canon::get(row, "claimed_by").and_then(canon::as_str), canon::get(row, "claimed_at").and_then(canon::as_f64)) {
-                (Some(owner), Some(at)) if owner != agent && now - at < 600.0 => false,
-                _ => true,
-            }
+            !matches!(
+                (canon::get(row, "claimed_by").and_then(canon::as_str), canon::get(row, "claimed_at").and_then(canon::as_f64)),
+                (Some(owner), Some(at)) if owner != agent && now - at < 600.0
+            )
         }).cloned().collect()
     }
 
@@ -588,7 +816,7 @@ impl Store {
     /// start after the highest id in each table, so new rows never reuse one.
     pub fn replace_document(&mut self, doc: Value) {
         self.doc = doc;
-        for (table, key) in [("plans", "plan"), ("steps", "step"), ("constraints", "constraint"), ("failures", "failure"), ("trajectories", "trajectory"), ("notes", "note")] {
+        for (table, key) in [("plans", "plan"), ("steps", "step"), ("constraints", "constraint"), ("failures", "failure"), ("trajectories", "trajectory"), ("notes", "note"), ("attempts", "attempt"), ("seam_defects", "seam_defect")] {
             let max = self.rows(table).iter().filter_map(|row| canon::get(row, "id").and_then(canon::as_i64)).max().unwrap_or(0);
             let counter = format!("next_{key}");
             let current = canon::get(&self.doc, &counter).and_then(canon::as_i64).unwrap_or(1);
@@ -601,8 +829,38 @@ impl Store {
 impl Drop for Store {
     fn drop(&mut self) {
         let _ = self.save();
-        let _ = self._lock.unlock();
+        if let Some(lock) = &self._lock {
+            let _ = lock.unlock();
+        }
     }
+}
+
+/// Zero counts returned by `status` when `.trammel/` does not exist yet (`#153`).
+pub fn empty_counts() -> Value {
+    canon::obj(vec![
+        ("plans", Value::Int(0)),
+        ("steps", Value::Int(0)),
+        ("recipes", Value::Int(0)),
+        ("constraints", Value::Int(0)),
+        ("failures", Value::Int(0)),
+        ("notes", Value::Int(0)),
+        ("usage_events", Value::Int(0)),
+    ])
+}
+
+/// Empty store document for read-only callers (`dump`) on untouched repos (`#153`).
+pub fn empty_document() -> Value {
+    empty_doc()
+}
+
+/// Read stored trajectory `(successes, failures)` counts per strategy variant
+/// without creating `.trammel/` when the store does not exist (`Bonus #14`, `#153`).
+pub fn strategy_stats_if_present(dir: &Path) -> BTreeMap<String, (i64, i64)> {
+    Store::open_existing_shared(dir)
+        .ok()
+        .flatten()
+        .map(|s| s.strategy_stats())
+        .unwrap_or_default()
 }
 
 fn empty_doc() -> Value {

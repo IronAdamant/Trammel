@@ -101,10 +101,8 @@ fn detect_config(root: &Path) -> Option<String> {
         }) { return Some("csharp".into()); }
     }
     if has("setup.py") || has("setup.cfg") { return Some("python".into()); }
-    if has("pyproject.toml") {
-        if read_lossy(&root.join("pyproject.toml")).unwrap_or_default().contains("[project]") {
-            return Some("python".into());
-        }
+    if has("pyproject.toml") && read_lossy(&root.join("pyproject.toml")).unwrap_or_default().contains("[project]") {
+        return Some("python".into());
     }
     if has("Gemfile") { return Some("ruby".into()); }
     if has("composer.json") { return Some("php".into()); }
@@ -141,9 +139,16 @@ pub fn analyze(root: &Path, language: &str) -> Analysis {
     }
 }
 
+type PythonProjectResult = (
+    BTreeMap<String, Vec<String>>,
+    BTreeMap<String, Vec<(String, String)>>,
+    BTreeMap<String, Vec<String>>,
+);
+type PythonFilePart = (String, Vec<(String, &'static str)>, BTreeSet<String>);
+
 /// One read per file, then symbols and imports on a worker pool. Results are
 /// merged by path, so the maps match a serial walk.
-fn python_project(root: &Path) -> (BTreeMap<String, Vec<String>>, BTreeMap<String, Vec<(String, String)>>, BTreeMap<String, Vec<String>>) {
+fn python_project(root: &Path) -> PythonProjectResult {
     let files = collect_files(root, &[".py"]);
     // Largest sources first so one heavy module cannot sit behind another
     // on the same worker. Merge is by path, so this does not change output.
@@ -156,7 +161,7 @@ fn python_project(root: &Path) -> (BTreeMap<String, Vec<String>>, BTreeMap<Strin
     let py = imports::PyIndex::build(root, &files, |rel| sources.get(rel).map(|s| s.to_string()));
     let workers = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1).clamp(1, loaded.len().max(1));
     let next = std::sync::atomic::AtomicUsize::new(0);
-    let mut parts: Vec<Vec<(String, Vec<(String, &'static str)>, BTreeSet<String>)>> = Vec::new();
+    let mut parts: Vec<Vec<PythonFilePart>> = Vec::new();
     std::thread::scope(|scope| {
         let mut joins = Vec::with_capacity(workers);
         for _ in 0..workers {

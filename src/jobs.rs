@@ -229,7 +229,11 @@ mod tests {
         assert_eq!(field(&done, "status"), Some("failed"), "{}", crate::canon::stable(&done));
         assert!(field(&done, "summary").unwrap().starts_with("FAIL"), "{}", crate::canon::stable(&done));
         // A slow job: no answer yet without waiting, then cancelled.
-        let slow: Vec<String> = if cfg!(windows) { vec!["cmd".into(), "/C".into(), "ping -n 30 127.0.0.1 >nul".into()] } else { vec!["sh".into(), "-c".into(), "sleep 30".into()] };
+        let slow: Vec<String> = if cfg!(windows) {
+            vec!["powershell".into(), "-NoProfile".into(), "-NonInteractive".into(), "-Command".into(), "Start-Sleep -Seconds 30".into()]
+        } else {
+            vec!["sh".into(), "-c".into(), "sleep 30".into()]
+        };
         let started = start_verify(VerifyRequest::new(dir.clone(), slow, Duration::from_secs(60))).unwrap();
         let id = field(&started, "job_id").unwrap().to_string();
         let now = status(&id, 0.2);

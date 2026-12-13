@@ -2,6 +2,7 @@
 
 pub mod benchstat;
 pub mod canon;
+pub mod capsule;
 pub mod catalogue;
 pub mod cli;
 pub mod config;
@@ -11,8 +12,10 @@ pub mod export;
 pub mod goal;
 pub mod groups;
 pub mod harness;
+#[allow(clippy::chunks_exact_to_as_chunks)]
 pub mod hash;
 pub mod implicit;
+pub mod ledger;
 pub mod mcp;
 pub mod migrate;
 pub mod planner;
@@ -20,12 +23,15 @@ pub mod json;
 pub mod lang;
 pub mod root;
 pub mod score;
+pub mod seam;
 pub mod similarity;
 pub mod strategies;
 pub mod store;
+#[allow(clippy::items_after_test_module, clippy::manual_is_multiple_of)]
 pub mod syntax;
 pub mod tools;
 pub mod topo;
+pub mod verify_fix;
 pub mod walk;
 pub mod workspace;
 pub mod jobs;

@@ -116,7 +116,7 @@ fn tool_trammel_body(text: &str) -> Option<&str> {
     let marker = "[tool.trammel]";
     let start = text.find(marker)? + marker.len();
     let rest = &text[start..];
-    let end = rest.find("\n[").map(|i| i).unwrap_or(rest.len());
+    let end = rest.find("\n[").unwrap_or(rest.len());
     Some(&rest[..end])
 }
 

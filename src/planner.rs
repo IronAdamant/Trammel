@@ -684,7 +684,7 @@ fn goal_edges(goal: &str, files: &[String]) -> Vec<(String, String)> {
         for (start, end) in find(form) { taken(start, end, Mark::File(file.clone()), &mut spans); }
     }
     let mut verbs: Vec<(&str, bool)> = USED_BY.iter().map(|v| (*v, true)).chain(USES_PHRASES.iter().chain(USES.iter()).map(|v| (*v, false))).collect();
-    verbs.sort_by(|a, b| b.0.len().cmp(&a.0.len()));
+    verbs.sort_by_key(|a| std::cmp::Reverse(a.0.len()));
     for (verb, reversed) in verbs {
         for (start, end) in find(verb) { taken(start, end, Mark::Verb(reversed), &mut spans); }
     }
@@ -794,10 +794,14 @@ fn rank_by_role(steps: &mut [Value], seeded: bool, about_tests: bool) {
 }
 
 pub fn explore(request: &Request) -> Result<Value, String> {
+    explore_with_stats(request, &BTreeMap::new())
+}
+
+pub fn explore_with_stats(request: &Request, stats: &BTreeMap<String, (i64, i64)>) -> Result<Value, String> {
     let strategy = decompose(request)?;
     let steps = canon::get(&strategy, "steps").and_then(canon::as_array).unwrap_or(&[]).to_vec();
     let graph = graph_from(canon::get(&strategy, "dependency_graph"));
-    let beams = strategies::explore(&steps, &graph, request.num_beams, &BTreeMap::new());
+    let beams = strategies::explore(&steps, &graph, request.num_beams, stats);
     Ok(canon::obj(vec![
         ("goal", Value::string(request.goal.clone())),
         ("strategy", strategy),
@@ -1002,7 +1006,8 @@ pub fn plan_and_execute(request: &Request, store_dir: Option<&Path>, test_cmd: O
     let strategy = decompose(request)?;
     let steps = canon::get(&strategy, "steps").and_then(canon::as_array).unwrap_or(&[]).to_vec();
     let graph = graph_from(Some(&graph_value_from_strategy(&strategy)));
-    let beams = strategies::explore(&steps, &graph, request.num_beams.max(1), &BTreeMap::new());
+    let stats = store_dir.map(crate::store::strategy_stats_if_present).unwrap_or_default();
+    let beams = strategies::explore(&steps, &graph, request.num_beams.max(1), &stats);
     // Like 3.x: the run is a plan; each beam's outcome becomes a trajectory
     // (`history`), and the plan ends completed or failed.
     let plan_id = match store_dir {

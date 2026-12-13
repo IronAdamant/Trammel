@@ -27,6 +27,7 @@ pub fn all_names() -> Vec<&'static str> {
         "add_constraint", "get_constraints", "deactivate_constraint", "failure_history", "add_note",
         "resolve_failure", "status", "estimate", "usage_stats", "history", "list_plans",
         "prune_plans", "job_status", "cancel_job", "find_receipt",
+        "record_attempt", "rollback_step", "emit_seam_defect",
     ];
     names.sort();
     names
@@ -50,9 +51,33 @@ pub fn call(name: &str, args: &Value, cwd: &Path, store_override: Option<&Path>,
             return Err(err);
         }
     }
-    // verify_plan reads the plan, so it needs the store.
-    let needs_store = !matches!(name, "decompose" | "explore" | "estimate" | "list_strategies" | "verify_step" | "job_status" | "cancel_job" | "find_receipt");
-    let mut store = if needs_store { Some(Store::open(&store_path).map_err(|e| Failure::new("store", e, "Check that the store directory is writable"))?) } else { None };
+    // #153 read-side non-creation: read-only tools never create `.trammel/` or
+    // lockfiles on untouched repositories.
+    let no_store = matches!(
+        name,
+        "decompose" | "explore" | "estimate" | "list_strategies" | "verify_step" | "job_status" | "cancel_job" | "find_receipt"
+    ) || (name == "start_plan" && crate::canon::get(args, "persist").and_then(crate::canon::as_bool) == Some(false));
+    let read_only_store = matches!(
+        name,
+        "status" | "list_plans" | "get_constraints" | "list_recipes" | "get_recipe" | "failure_history" | "usage_stats" | "available_steps" | "get_plan" | "resume" | "history" | "export_plan"
+    );
+    let mut store = if no_store {
+        None
+    } else if read_only_store {
+        if telemetry && Store::exists(&store_path) {
+            Some(Store::open(&store_path).map_err(|e| Failure::new("store", e, "Check that the store directory is writable"))?)
+        } else {
+            Store::open_existing_shared(&store_path).map_err(|e| Failure::new("store", e, "Check that the store directory is readable"))?
+        }
+    } else if name == "verify_plan" {
+        if Store::exists(&store_path) {
+            Some(Store::open(&store_path).map_err(|e| Failure::new("store", e, "Check that the store directory is writable"))?)
+        } else {
+            None
+        }
+    } else {
+        Some(Store::open(&store_path).map_err(|e| Failure::new("store", e, "Check that the store directory is writable"))?)
+    };
     if telemetry {
         if let Some(store) = store.as_mut() { store.log_usage(name, ""); }
     }
@@ -63,10 +88,12 @@ pub fn call(name: &str, args: &Value, cwd: &Path, store_override: Option<&Path>,
 
 fn dispatch(name: &str, args: &Value, root: &Path, store: Option<&mut Store>, store_path: &Path) -> Result<Value, Failure> {
     match name {
-        "decompose" | "explore" | "start_plan" => plan_tool(name, args, root, store),
+        "decompose" | "explore" | "start_plan" => plan_tool(name, args, root, store, store_path),
         "get_plan" | "resume" | "history" => {
             let id = required_i64(args, "plan_id")?;
-            let store = store.ok_or_else(|| Failure::new("store", "store is not open", "Check that the store directory is writable"))?;
+            let Some(store) = store else {
+                return Err(Failure::new("plan_not_found", format!("plan {id} was not found"), "Call list_plans for valid plan ids"));
+            };
             let plan = store.get_plan(id).ok_or_else(|| Failure::new("plan_not_found", format!("plan {id} was not found"), "Call list_plans for valid plan ids"))?;
             if name == "history" { return Ok(crate::canon::obj(vec![("plan_id", Value::Int(id)), ("trajectories", Value::Array(store.trajectories(id)))])); }
             let plan = lean_plan(plan);
@@ -79,7 +106,7 @@ fn dispatch(name: &str, args: &Value, root: &Path, store: Option<&mut Store>, st
                 return Err(Failure::new("unknown_argument", "list_plans no longer accepts db_path", "Set --store or TRAMMEL_DB_PATH"));
             }
             let status = crate::canon::get(args, "status").and_then(crate::canon::as_str);
-            Ok(Value::Array(store.unwrap().list_plans(status)))
+            Ok(Value::Array(store.map(|s| s.list_plans(status)).unwrap_or_default()))
         }
         "update_plan_status" => {
             let id = required_i64(args, "plan_id")?;
@@ -105,7 +132,7 @@ fn dispatch(name: &str, args: &Value, root: &Path, store: Option<&mut Store>, st
             let id = store.unwrap().add_constraint(&kind, &description, &context, crate::canon::get(args, "plan_id").and_then(crate::canon::as_i64), crate::canon::get(args, "step_id").and_then(crate::canon::as_i64));
             Ok(crate::canon::obj(vec![("constraint_id", Value::Int(id))]))
         }
-        "get_constraints" => Ok(Value::Array(store.unwrap().constraints(crate::canon::get(args, "constraint_type").and_then(crate::canon::as_str)))),
+        "get_constraints" => Ok(Value::Array(store.map(|s| s.constraints(crate::canon::get(args, "constraint_type").and_then(crate::canon::as_str))).unwrap_or_default())),
         "deactivate_constraint" => {
             let id = required_i64(args, "constraint_id")?;
             if !store.unwrap().deactivate_constraint(id) { return Err(Failure::new("not_found", format!("constraint {id} was not found"), "Call get_constraints for active constraint ids")); }
@@ -120,12 +147,12 @@ fn dispatch(name: &str, args: &Value, root: &Path, store: Option<&mut Store>, st
         }
         "get_recipe" => {
             let goal = required_str(args, "goal")?;
-            match store.unwrap().best_recipe(&goal, 0.55) {
+            match store.and_then(|s| s.best_recipe(&goal, 0.55)) {
                 Some(row) => Ok(if wants_full(args) { row } else { compact_recipe(&row) }),
                 None => Ok(crate::canon::obj(vec![("recipe", Value::Null)])),
             }
         }
-        "list_recipes" => Ok(Value::Array(store.unwrap().list_recipes(crate::canon::get(args, "limit").and_then(crate::canon::as_i64).unwrap_or(50) as usize))),
+        "list_recipes" => Ok(Value::Array(store.map(|s| s.list_recipes(crate::canon::get(args, "limit").and_then(crate::canon::as_i64).unwrap_or(50) as usize)).unwrap_or_default())),
         "add_note" => {
             let plan = required_i64(args, "plan_id")?;
             let text = required_str(args, "text")?;
@@ -153,7 +180,18 @@ fn dispatch(name: &str, args: &Value, root: &Path, store: Option<&mut Store>, st
             let (checked, missing, removed) = store.unwrap().validate_recipes(root);
             Ok(crate::canon::obj(vec![("recipes_checked", Value::Int(checked as i64)), ("files_missing", Value::Int(missing as i64)), ("removed", Value::Int(removed as i64))]))
         }
-        "list_strategies" => Ok(Value::Array(strategies::builtin().iter().map(|s| crate::canon::obj(vec![("name", Value::string(s.name)), ("description", Value::string(s.description)), ("successes", Value::Int(0)), ("failures", Value::Int(0))])).collect())),
+        "list_strategies" => {
+            let stats = store::strategy_stats_if_present(store_path);
+            Ok(Value::Array(strategies::builtin().iter().map(|s| {
+                let (succ, fail) = stats.get(s.name).copied().unwrap_or((0, 0));
+                crate::canon::obj(vec![
+                    ("name", Value::string(s.name)),
+                    ("description", Value::string(s.description)),
+                    ("successes", Value::Int(succ)),
+                    ("failures", Value::Int(fail)),
+                ])
+            }).collect()))
+        }
         "estimate" => {
             let cfg = config::load(root);
             let language = crate::canon::get(args, "language").and_then(crate::canon::as_str).map(|s| s.to_string()).unwrap_or_else(|| analyze::detect(root, &cfg));
@@ -166,11 +204,10 @@ fn dispatch(name: &str, args: &Value, root: &Path, store: Option<&mut Store>, st
             ]))
         }
         "status" => {
-            // Use the store `call` already holds. Opening it again deadlocks:
-            // a second `flock` in this process waits on the first.
+            // Use the store `call` already holds (or zero counts when no store exists yet).
             let counts = match store {
                 Some(open) => open.counts(),
-                None => crate::canon::obj(vec![]),
+                None => store::empty_counts(),
             };
             Ok(crate::canon::obj(vec![
                 ("store", Value::string(store_path.display().to_string())),
@@ -181,8 +218,11 @@ fn dispatch(name: &str, args: &Value, root: &Path, store: Option<&mut Store>, st
                 ("tool_surface_env", Value::string("TRAMMEL_MCP_SURFACE")),
             ]))
         }
-        "usage_stats" => usage(store.unwrap()),
-        "failure_history" => Ok(Value::Array(store.unwrap().failures(crate::canon::get(args, "file_path").and_then(crate::canon::as_str), crate::canon::get(args, "limit").and_then(crate::canon::as_i64).unwrap_or(50) as usize))),
+        "usage_stats" => match store {
+            Some(s) => usage(s),
+            None => Ok(empty_usage()),
+        },
+        "failure_history" => Ok(Value::Array(store.map(|s| s.failures(crate::canon::get(args, "file_path").and_then(crate::canon::as_str), crate::canon::get(args, "limit").and_then(crate::canon::as_i64).unwrap_or(50) as usize)).unwrap_or_default())),
         "resolve_failure" => {
             let file = required_str(args, "file_path")?;
             let error_type = required_str(args, "error_type")?;
@@ -214,7 +254,7 @@ fn dispatch(name: &str, args: &Value, root: &Path, store: Option<&mut Store>, st
         "available_steps" => {
             let plan = required_i64(args, "plan_id")?;
             let agent = required_str(args, "agent_id")?;
-            Ok(Value::Array(store.unwrap().available(plan, &agent)))
+            Ok(Value::Array(store.map(|s| s.available(plan, &agent)).unwrap_or_default()))
         }
         "merge_plans" => merge(args, store.unwrap()),
         "verify_step" => verify_step(args, root, store_path, None),
@@ -226,13 +266,16 @@ fn dispatch(name: &str, args: &Value, root: &Path, store: Option<&mut Store>, st
         }
         "cancel_job" => Ok(crate::jobs::cancel(&required_str(args, "job_id")?)),
         "find_receipt" => find_receipt(args, root, store_path),
-        "verify_plan" => verify_plan(args, root, store_path, store.unwrap()),
-        "export_plan" => export_plan(args, store.unwrap()),
+        "verify_plan" => verify_plan(args, root, store_path, store),
+        "export_plan" => export_plan(args, store),
+        "record_attempt" => crate::capsule::tool_record_attempt(args, root, store.unwrap()),
+        "rollback_step" => crate::capsule::tool_rollback_step(args, root, store.unwrap()),
+        "emit_seam_defect" => crate::seam::tool_emit_seam_defect(args, store.unwrap()),
         other => Err(Failure::new("unknown_tool", format!("unknown tool {other}"), "Call tools/list")),
     }
 }
 
-fn plan_tool(name: &str, args: &Value, root: &Path, store: Option<&mut Store>) -> Result<Value, Failure> {
+fn plan_tool(name: &str, args: &Value, root: &Path, store: Option<&mut Store>, store_path: &Path) -> Result<Value, Failure> {
     let goal = required_str(args, "goal")?;
     let project = arg_path(args, "project_root").unwrap_or_else(|| root.to_path_buf());
     let mut request = Request::new(goal.clone(), project);
@@ -250,9 +293,11 @@ fn plan_tool(name: &str, args: &Value, root: &Path, store: Option<&mut Store>) -
     request.focus_globs = string_list(args, "focus_globs");
     request.files = string_list(args, "files");
     if name == "explore" {
-        return planner::explore(&request).map_err(|e| Failure::new("decompose_rejected", e, "Name the files to create in the goal (for example src/report.py), or set strict_greenfield to false"));
+        let stats = store::strategy_stats_if_present(store_path);
+        return planner::explore_with_stats(&request, &stats).map_err(|e| Failure::new("decompose_rejected", e, "Name the files to create in the goal (for example src/report.py), or set strict_greenfield to false"));
     }
     let persist = name == "start_plan" && crate::canon::get(args, "persist").and_then(crate::canon::as_bool).unwrap_or(true);
+    let seam_contracts = if name == "start_plan" { crate::seam::parse_seam_contracts(args)? } else { Vec::new() };
     // A saved plan always keeps its steps; summary_only only trims the reply.
     let summary_only = request.summary_only;
     if persist { request.summary_only = false; }
@@ -271,8 +316,10 @@ fn plan_tool(name: &str, args: &Value, root: &Path, store: Option<&mut Store>) -
     if let Some(name) = forced { crate::canon::insert(&mut stored, "strategy_name", Value::string(name)); }
     let store = store.ok_or_else(|| Failure::new("store", "store is not open", "Check that the store directory is writable"))?;
     let id = store.create_plan(&goal, &stored);
+    if !seam_contracts.is_empty() {
+        store.attach_seam_contracts(id, &seam_contracts);
+    }
     let rows = store.get_plan(id).and_then(|p| crate::canon::get(&p, "steps").and_then(crate::canon::as_array).map(|a| a.to_vec())).unwrap_or_default();
-    let mut strategy = strategy;
     let mut reply = vec![("plan_id", Value::Int(id)), ("persisted", Value::Bool(true)), ("workflow", Value::string("start_plan"))];
     // Each step's `id` (what verify_step, add_note and claim_step take), so
     // no get_plan is needed. Without steps in the reply (summary_only) they
@@ -366,9 +413,9 @@ fn compact_strategy(full: &Value) -> Value {
 
 /// The default get_plan / resume reply: plan status, step rows and notes.
 fn compact_plan(plan: &Value) -> Value {
-    let mut out = pick(plan, &["id", "goal", "status", "current_step", "total_steps", "created", "updated"]);
+    let mut out = pick(plan, &["id", "goal", "status", "current_step", "total_steps", "created", "updated", "seam_contracts"]);
     let steps: Vec<Value> = crate::canon::get(plan, "steps").and_then(crate::canon::as_array).unwrap_or(&[]).iter()
-        .map(|s| pick(s, &["id", "step_index", "file", "role", "action", "description", "status", "depends_on", "relevance", "claimed_by", "claimed_at", "verification"]))
+        .map(|s| pick(s, &["id", "step_index", "file", "role", "action", "description", "status", "depends_on", "relevance", "claimed_by", "claimed_at", "verification", "wave", "seam_refs", "reopened_by_seam", "reopen_count", "last_capsule", "stagnation_tripped"]))
         .collect();
     crate::canon::insert(&mut out, "steps", Value::Array(steps));
     crate::canon::insert(&mut out, "notes", crate::canon::get(plan, "notes").cloned().unwrap_or(Value::Array(vec![])));
@@ -395,11 +442,9 @@ fn compact_recipe(row: &Value) -> Value {
 fn lean_plan(mut plan: Value) -> Value {
     // `scaffold` is always the text "[]": a 3.x column with no 4.x writer.
     if let Value::Object(fields) = &mut plan { fields.retain(|(k, _)| k != "scaffold"); }
-    if let Some(strategy) = crate::canon::get(&plan, "strategy").cloned() {
-        if let Value::Object(fields) = strategy {
-            let kept = fields.into_iter().filter(|(k, _)| k != "steps").collect();
-            crate::canon::insert(&mut plan, "strategy", Value::Object(kept));
-        }
+    if let Some(Value::Object(fields)) = crate::canon::get(&plan, "strategy").cloned() {
+        let kept = fields.into_iter().filter(|(k, _)| k != "steps").collect();
+        crate::canon::insert(&mut plan, "strategy", Value::Object(kept));
     }
     if let Some(Value::Array(steps)) = crate::canon::get(&plan, "steps").cloned() {
         let steps = steps.into_iter().map(|mut step| {
@@ -437,7 +482,7 @@ fn complete(args: &Value, root: &Path, store_path: &Path, store: &mut Store) -> 
                 ("hint", Value::string("The tests failed, so the plan is still open and no note was added. Fix the failure and call complete_plan with verify: true again")),
             ]));
         }
-        verified = Some(pick(&reply, &["success", "source", "commit", "ref", "elapsed_s", "status", "summary", "stored", "receipt", "evidence", "left_behind"]));
+        verified = Some(pick(&reply, &["success", "source", "commit", "ref", "elapsed_s", "status", "summary", "stored", "receipt", "evidence", "left_behind", "tool_ledger", "test_counts"]));
     }
     let note = crate::canon::get(args, "note").and_then(crate::canon::as_str).filter(|t| !t.trim().is_empty()).map(|text| {
         store.add_note(id, text, crate::canon::get(args, "agent_id").and_then(crate::canon::as_str), None)
@@ -496,10 +541,10 @@ fn verify_step(args: &Value, fallback: &Path, store_path: &Path, held: Option<&m
     if let Some((plan, step)) = link {
         let known = match held.as_deref_mut() {
             Some(store) => (store.get_plan(plan).is_some(), store.has_step(plan, step)),
-            None => {
-                let store = Store::open(store_path).map_err(|e| Failure::new("store", e, "Check that the store directory is writable"))?;
-                (store.get_plan(plan).is_some(), store.has_step(plan, step))
-            }
+            None => match Store::open_existing_shared(store_path).map_err(|e| Failure::new("store", e, "Check that the store directory is readable"))? {
+                Some(store) => (store.get_plan(plan).is_some(), store.has_step(plan, step)),
+                None => (false, false),
+            },
         };
         match known {
             (false, _) => return Err(Failure::new("plan_not_found", format!("plan {plan} was not found"), "Call list_plans for valid plan ids")),
@@ -521,7 +566,53 @@ fn verify_step(args: &Value, fallback: &Path, store_path: &Path, held: Option<&m
     };
     let (timeout, note) = verify_timeout(args, &root);
     let rerun = crate::canon::get(args, "rerun").and_then(crate::canon::as_bool).unwrap_or(false);
-    let mut request = VerifyRequest { edits, full_output: full, git_ref, ..VerifyRequest::new(root, test_cmd, timeout) };
+    let preflight_uncommitted = crate::canon::get(args, "preflight_uncommitted").and_then(crate::canon::as_bool).unwrap_or(false);
+    let is_verify_fix = crate::canon::get(args, "verify_fix").and_then(crate::canon::as_bool).unwrap_or(false);
+
+    if is_verify_fix {
+        let base_ref = crate::canon::get(args, "base_ref")
+            .and_then(crate::canon::as_str)
+            .map(str::to_string)
+            .or_else(|| git_ref.clone())
+            .unwrap_or_else(|| "HEAD".to_string());
+        let test_edits = edits_field(args, "test_edits")?;
+        let test_files = string_list(args, "test_files");
+        let base_commit = crate::gitref::resolve(&root, &base_ref).map_err(|message| {
+            Failure::new("bad_ref", message, "Pass base_ref as a branch, tag or commit id (default HEAD) in this git repository")
+        })?;
+        let mut combined_edits = test_edits.clone();
+        combined_edits.extend(edits.clone());
+        let patched_tree = crate::receipts::tree(&root, None, &combined_edits);
+        let causal_tree = crate::receipts::Tree {
+            id: format!("verify_fix:{base_commit}->{}", patched_tree.id),
+            commit: patched_tree.commit.clone(),
+            head: patched_tree.head.clone().or(Some(base_commit.clone())),
+            dirty: patched_tree.dirty.clone(),
+            label: format!("verify_fix {} -> {}", &base_commit[..base_commit.len().min(12)], patched_tree.label),
+        };
+        let command = test_cmd.join(" ");
+        let (env, env_names) = crate::receipts::environment();
+        let key = crate::receipts::key(&causal_tree, &command, &env);
+        let identity = Identity { tree: causal_tree, command, env, env_names, key };
+        let vf_req = crate::verify_fix::VerifyFixRequest {
+            root: root.clone(),
+            base_ref,
+            test_cmd: test_cmd.clone(),
+            test_edits,
+            fix_edits: edits.clone(),
+            test_files,
+            timeout,
+            full_output: full,
+            cancel: None,
+        };
+        let mut verdict = crate::verify_fix::run(&vf_req).map_err(|r| Failure::new(r.code, r.message, r.hint))?;
+        let req_for_settle = VerifyRequest { edits: combined_edits, full_output: full, git_ref: None, preflight_uncommitted: false, ..VerifyRequest::new(root, test_cmd, timeout) };
+        settle(held, store_path, link, Some(&identity), &mut verdict, &req_for_settle);
+        if let Some(note) = note { crate::canon::insert(&mut verdict, "timeout_note", Value::string(note)); }
+        return Ok(verdict);
+    }
+
+    let mut request = VerifyRequest { edits, full_output: full, git_ref, preflight_uncommitted, ..VerifyRequest::new(root, test_cmd, timeout) };
     // The receipt key. A bad ref is left for `prepare` to report.
     let identity = if request.test_cmd.is_empty() || !harness::preflight_ok(&request.edits) { None } else {
         let commit = request.git_ref.as_ref().map(|name| crate::gitref::resolve(&request.root, name).ok());
@@ -604,6 +695,9 @@ fn stored_answer(store: &Store, identity: &Identity, root: &Path, store_path: &P
         if let Some(v) = crate::canon::get(verification, key) { crate::canon::insert(&mut reply, key, v.clone()); }
     }
     if let Some(tests) = crate::canon::get(receipt, "failed_tests") { crate::canon::insert(&mut reply, "failed_tests", tests.clone()); }
+    for key in ["tool_ledger", "test_counts", "denominator_failure", "verify_fix", "verify_fix_status", "pre_fix_phase", "post_fix_phase"] {
+        if let Some(v) = crate::canon::get(receipt, key) { crate::canon::insert(&mut reply, key, v.clone()); }
+    }
     crate::canon::insert(&mut reply, "receipt", receipt_ref(plan, step, &identity.tree.label, at));
     crate::canon::insert(&mut reply, "evidence", Value::string(crate::receipts::evidence(root, store_path, plan, step)));
     crate::canon::insert(&mut reply, "stored", crate::canon::obj(vec![
@@ -631,8 +725,12 @@ fn settle(held: Option<&mut Store>, store_path: &Path, link: Option<(i64, i64)>,
     let fresh = identity.is_some() && crate::canon::get(reply, "stored").is_none();
     if fresh {
         let label = identity.map(|i| i.tree.label.as_str()).unwrap_or("the working tree");
-        crate::canon::insert(reply, "status", Value::string(crate::receipts::status_of(reply)));
-        crate::canon::insert(reply, "summary", Value::string(crate::receipts::summary(reply, &command, label)));
+        if crate::canon::get(reply, "status").is_none() {
+            crate::canon::insert(reply, "status", Value::string(crate::receipts::status_of(reply)));
+        }
+        if crate::canon::get(reply, "summary").is_none() {
+            crate::canon::insert(reply, "summary", Value::string(crate::receipts::summary(reply, &command, label)));
+        }
     } else if crate::canon::get(reply, "status").is_none() {
         crate::canon::insert(reply, "status", Value::string(crate::receipts::status_of(reply)));
         crate::canon::insert(reply, "summary", Value::string(crate::receipts::summary(reply, &command, "the working tree")));
@@ -656,6 +754,9 @@ fn settle(held: Option<&mut Store>, store_path: &Path, link: Option<(i64, i64)>,
             ]);
             if crate::canon::get(reply, "timed_out").and_then(crate::canon::as_bool) == Some(true) { crate::canon::insert(&mut receipt, "timed_out", Value::Bool(true)); }
             if let Some(tests) = crate::canon::get(reply, "failed_tests") { crate::canon::insert(&mut receipt, "failed_tests", tests.clone()); }
+            for key in ["tool_ledger", "test_counts", "denominator_failure", "verify_fix", "verify_fix_status", "pre_fix_phase", "post_fix_phase"] {
+                if let Some(v) = crate::canon::get(reply, key) { crate::canon::insert(&mut receipt, key, v.clone()); }
+            }
             let passed = crate::canon::get(&record, "passed").and_then(crate::canon::as_bool) == Some(true);
             let description = format!("{} {} on {}", if passed { "PASS" } else { "FAIL" }, identity.command, identity.tree.label);
             let at = crate::canon::get(&record, "at").and_then(crate::canon::as_f64).unwrap_or(0.0);
@@ -729,6 +830,9 @@ fn find_receipt(args: &Value, fallback: &Path, store_path: &Path) -> Result<Valu
         ]);
         for key in ["commit", "elapsed_s", "excerpt"] {
             if let Some(v) = crate::canon::get(&verification, key) { crate::canon::insert(&mut out, key, v.clone()); }
+        }
+        for key in ["tool_ledger", "test_counts", "verify_fix", "verify_fix_status"] {
+            if let Some(v) = crate::canon::get(receipt, key) { crate::canon::insert(&mut out, key, v.clone()); }
         }
         if crate::canon::get(receipt, "timed_out").and_then(crate::canon::as_bool) == Some(true) { crate::canon::insert(&mut out, "timed_out", Value::Bool(true)); }
         out
@@ -855,8 +959,11 @@ fn point_at_next(reply: &mut Value, plan: &Value) {
 
 /// verify_step for each step with content, in order. The whole call stays
 /// within six hours: each step gets what is left of that budget at most.
-fn verify_plan(args: &Value, fallback: &Path, store_path: &Path, store: &mut Store) -> Result<Value, Failure> {
+fn verify_plan(args: &Value, fallback: &Path, store_path: &Path, store: Option<&mut Store>) -> Result<Value, Failure> {
     let id = required_i64(args, "plan_id")?;
+    let Some(store) = store else {
+        return Err(Failure::new("plan_not_found", format!("plan {id} was not found"), "Call list_plans for valid plan ids"));
+    };
     let plan = store.get_plan(id).ok_or_else(|| Failure::new("plan_not_found", format!("plan {id} was not found"), "Call list_plans for valid plan ids"))?;
     let steps = crate::canon::get(&plan, "steps").and_then(crate::canon::as_array).map(|items| items.to_vec()).unwrap_or_default();
     let root = arg_path(args, "project_root").unwrap_or_else(|| fallback.to_path_buf());
@@ -893,8 +1000,11 @@ fn verify_plan(args: &Value, fallback: &Path, store_path: &Path, store: &mut Sto
     Ok(crate::canon::obj(vec![("success", Value::Bool(true)), ("steps_completed", Value::Int(completed))]))
 }
 
-fn export_plan(args: &Value, store: &Store) -> Result<Value, Failure> {
+fn export_plan(args: &Value, store: Option<&mut Store>) -> Result<Value, Failure> {
     let id = required_i64(args, "plan_id")?;
+    let Some(store) = store else {
+        return Err(Failure::new("plan_not_found", format!("plan {id} was not found"), "Call list_plans for valid plan ids"));
+    };
     let plan = store.get_plan(id).ok_or_else(|| Failure::new("plan_not_found", format!("plan {id} was not found"), "Call list_plans for valid plan ids"))?;
     let doc = crate::export::from_plan(&plan);
     if let Some(path) = crate::canon::get(args, "path").and_then(crate::canon::as_str) {
@@ -933,27 +1043,35 @@ fn merge(args: &Value, store: &mut Store) -> Result<Value, Failure> {
 fn usage(store: &Store) -> Result<Value, Failure> {
     let n = store.usage_count();
     if n == 0 {
-        return Ok(crate::canon::obj(vec![
-            ("enabled", Value::Bool(false)),
-            ("events", Value::Int(0)),
-            ("hint", Value::string("Usage tracking is off. Set telemetry in .trammel.json or TRAMMEL_TELEMETRY=1. Events stay on this machine.")),
-        ]));
+        return Ok(empty_usage());
     }
     Ok(crate::canon::obj(vec![("enabled", Value::Bool(true)), ("events", Value::Int(n as i64))]))
+}
+
+fn empty_usage() -> Value {
+    crate::canon::obj(vec![
+        ("enabled", Value::Bool(false)),
+        ("events", Value::Int(0)),
+        ("hint", Value::string("Usage tracking is off. Set telemetry in .trammel.json or TRAMMEL_TELEMETRY=1. Events stay on this machine.")),
+    ])
 }
 
 /// `edits` as (path, content). An edit without a string path, or whose
 /// content is not a string, is refused: writing it as an empty file would
 /// fail the tests for a reason the caller cannot see.
 fn edits_of(args: &Value) -> Result<Vec<(String, String)>, Failure> {
-    let Some(items) = crate::canon::get(args, "edits").and_then(crate::canon::as_array) else { return Ok(Vec::new()) };
+    edits_field(args, "edits")
+}
+
+fn edits_field(args: &Value, key: &str) -> Result<Vec<(String, String)>, Failure> {
+    let Some(items) = crate::canon::get(args, key).and_then(crate::canon::as_array) else { return Ok(Vec::new()) };
     let mut out = Vec::with_capacity(items.len());
     for (i, item) in items.iter().enumerate() {
         let path = crate::canon::get(item, "path").or_else(|| crate::canon::get(item, "file")).and_then(crate::canon::as_str)
-            .ok_or_else(|| Failure::new("bad_edit", format!("edits[{i}] has no string path"), "Each edit is {path, content} with path relative to project_root"))?;
+            .ok_or_else(|| Failure::new("bad_edit", format!("{key}[{i}] has no string path"), "Each edit is {path, content} with path relative to project_root"))?;
         let content = match crate::canon::get(item, "content") {
             None => "",
-            Some(value) => crate::canon::as_str(value).ok_or_else(|| Failure::new("bad_edit", format!("edits[{i}] ({path}): content is not a string"), "Pass the whole new file text as a JSON string"))?,
+            Some(value) => crate::canon::as_str(value).ok_or_else(|| Failure::new("bad_edit", format!("{key}[{i}] ({path}): content is not a string"), "Pass the whole new file text as a JSON string"))?,
         };
         out.push((path.to_string(), content.to_string()));
     }
@@ -994,10 +1112,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn rust_surface_is_36_tools_including_verify_plan_jobs_and_receipts() {
+    fn rust_surface_is_39_tools_including_section2_tools() {
         let names = all_names();
-        assert_eq!(names.len(), 36, "{names:?}");
+        assert_eq!(names.len(), 39, "{names:?}");
         assert!(names.contains(&"verify_plan"));
+        assert!(names.contains(&"record_attempt"));
+        assert!(names.contains(&"rollback_step"));
+        assert!(names.contains(&"emit_seam_defect"));
         assert!(!names.contains(&"record_step"));
         assert!(!names.contains(&"create_plan"));
         assert_eq!(PRIMARY.len(), 16);

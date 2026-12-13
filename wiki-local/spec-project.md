@@ -1,6 +1,6 @@
 # Trammel technical specification
 
-**Version:** 4.3.1
+**Version:** 4.7.0
 **Language:** Rust, standard library only. No crates.
 
 Older Python releases (3.x and before) are frozen and unsupported; they are not part of this repository.
@@ -31,7 +31,7 @@ Document keys: `schema_version`, `plans`, `steps`, `constraints`, `recipes`, `fa
 
 ## 4. Tools
 
-36 tools. The default MCP listing is the 16 primary tools. `TRAMMEL_MCP_SURFACE=all` lists the rest. Protocols: `2026-07-28` (`server/discover`), `2025-11-25`, `2025-06-18`.
+39 tools. The default MCP listing is the 16 primary tools. `TRAMMEL_MCP_SURFACE=all` lists the rest. Protocols: `2026-07-28` (`server/discover`), `2025-11-25`, `2025-06-18`, `2025-03-26`, `2024-11-05`.
 
 Primary: `start_plan`, `decompose`, `get_plan`, `complete_plan`, `verify_step`, `get_recipe`, `save_recipe`, `status`, `resume`, `export_plan`, `get_constraints`, `add_constraint`.
 

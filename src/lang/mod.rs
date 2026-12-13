@@ -7,9 +7,12 @@ pub mod blank;
 pub mod brackets;
 pub(crate) mod code;
 pub mod imports;
+#[allow(clippy::items_after_test_module)]
 mod json;
 pub mod kind;
+#[allow(clippy::collapsible_if, clippy::if_same_then_else)]
 mod python;
+#[allow(clippy::items_after_test_module)]
 pub(crate) mod python_symbols;
 pub(crate) mod rust_mods;
 pub mod symbols;

@@ -191,7 +191,11 @@ fn a_store_moved_by_trammel_db_path_keeps_the_logical_pointer() {
 #[test]
 fn wait_seconds_returns_a_job_and_job_status_waits_for_it_by_default() {
     let (dir, _) = repo("wait");
-    let slow = cmd("ping -n 3 127.0.0.1 >nul", "sleep 2");
+    let slow = if cfg!(windows) {
+        Value::Array(["powershell", "-NoProfile", "-NonInteractive", "-Command", "Start-Sleep -Seconds 2"].into_iter().map(Value::string).collect())
+    } else {
+        cmd("", "sleep 2")
+    };
     let mut live = Live::start(&dir, &[]);
     let started = live.call("verify_step", obj(vec![("test_cmd", slow), ("waitSeconds", Value::Float(0.2))]));
     assert_eq!(s(&started, "status"), "running", "{}", stable(&started));

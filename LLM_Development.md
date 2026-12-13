@@ -18,6 +18,17 @@ Older Python releases are frozen and unsupported and are not part of this reposi
 
 ---
 
+## 4.7.0: Section 2 evolution (FailureCapsule/rollback, seam defects, verify_fix, denominator honesty, tool_ledger, #153, trajectories)
+
+**Date:** 2026-12-13
+
+- Added `src/capsule.rs` (`record_attempt`, safe path-scoped `rollback_step` with `git --no-optional-locks restore --source=HEAD --staged --worktree` + worker-created file removal only, `<=12`-line `FailureCapsule` validation with mandatory `brief_attribution_checked: true`, 3-Question Stagnation Circuit Breaker after Gen 2 failure).
+- Added `src/seam.rs` (frozen `seam_contracts` on `start_plan` steps + `emit_seam_defect` enforcing `reopen_count <= 1` -> `HALT_ESCALATE`).
+- Added `src/ledger.rs` (uniform 5-state `tool_ledger`: `PASS|FAIL|NOT_INSTALLED|UNSUPPORTED_ENV|NOT_RUN`) and `src/verify_fix.rs` (dual-phase `verify_fix` `PRE_FIX_RED` -> `POST_FIX_GREEN` rejecting green-on-base as `NON_CAUSAL_TEST_FAIL`), plus `PA-06` detached-worktree preflight refusal/warning and 6-runner denominator-honesty parsing in `src/testfail.rs`.
+- Wired stored `trajectories` win rates into `explore`/`list_strategies`, guarded all read-only tools against creating `.trammel/` on untouched repos (`#153`), routed all git spawns through `gitref::git_cmd` with `--no-optional-locks` and `GIT_OPTIONAL_LOCKS=0`, refreshed docs to `16` primary / `39` total tools, and added `tests/section2_evolution.rs` (including `#190` doc parity).
+
+---
+
 ## Docs: sample paths use a generic workspace
 
 **Date:** 2026-11-15

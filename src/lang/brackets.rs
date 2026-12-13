@@ -188,7 +188,7 @@ impl Scan {
             let hashes_start = j;
             while self.at(j) == '#' { j += 1; }
             if self.at(j) == '"' {
-                let close: String = std::iter::once('"').chain(std::iter::repeat('#').take(j - hashes_start)).collect();
+                let close: String = std::iter::once('"').chain(std::iter::repeat_n('#', j - hashes_start)).collect();
                 return self.until(j + 1, &close);
             }
             return i;
@@ -300,7 +300,7 @@ impl Scan {
         let mut j = i;
         while self.at(j) == '#' { j += 1; }
         if self.at(j) != '"' { return i; }
-        let hashes: String = std::iter::repeat('#').take(j - i).collect();
+        let hashes: String = "#".repeat(j - i);
         let quotes = if self.starts(j, "\"\"\"") { "\"\"\"" } else { "\"" };
         self.until(j + quotes.len(), &format!("{quotes}{hashes}"))
     }

@@ -306,7 +306,7 @@ fn skip_alias(source: &str, tokens: &[crate::syntax::cst::Token], i: &mut usize)
 fn go_imports(root: &Path) -> BTreeMap<String, Vec<String>> {
     let (module, mod_dir) = read_go_mod(root);
     let Some(module) = module else { return BTreeMap::new() };
-    let scope = root.strip_prefix(&mod_dir).ok().map(|p| crate::walk::to_slash(p)).unwrap_or_default();
+    let scope = root.strip_prefix(&mod_dir).ok().map(crate::walk::to_slash).unwrap_or_default();
     let mut prefix = format!("{module}/");
     if !scope.is_empty() && scope != "." {
         prefix = format!("{module}/{scope}/");
@@ -644,7 +644,7 @@ fn dart_imports(root: &Path) -> BTreeMap<String, Vec<String>> {
         while let Some(at) = rest.find("import") {
             let after = rest[at + 6..].trim_start();
             if let Some(path) = quote_either(after) {
-                let path = path.split("package:").last().unwrap_or(&path);
+                let path = path.split("package:").last().unwrap_or(path);
                 let _path = path.rsplit_once('/').map(|(_, _tail)| path).unwrap_or(path);
                 let _ = path;
                 let cleaned = after_package(quote_either(after).unwrap_or(""));

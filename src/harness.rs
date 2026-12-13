@@ -4,9 +4,10 @@
 
 use crate::json::Value;
 use crate::lang::brackets::bracket_errors;
+use crate::ledger::{self, LedgerEntry, LedgerStatus};
 use crate::pathlen::PathLen;
 use crate::workspace::{PrepareError, Source, Workspace};
-use std::io::Read;
+use std::io::{ErrorKind, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -37,11 +38,24 @@ pub struct VerifyRequest {
     /// `ref`: run on a clean checkout of this commit instead of the working
     /// tree.
     pub git_ref: Option<String>,
+    /// `PA-06` `#45`: strict uncommitted-diff preflight mode refuses detached-HEAD
+    /// worktrees or committed-only `ref` checkouts.
+    pub preflight_uncommitted: bool,
 }
 
 impl VerifyRequest {
     pub fn new(root: PathBuf, test_cmd: Vec<String>, timeout: Duration) -> VerifyRequest {
-        VerifyRequest { edits: Vec::new(), root, test_cmd, timeout, full_output: false, cap: DEFAULT_CAP, cancel: None, git_ref: None }
+        VerifyRequest {
+            edits: Vec::new(),
+            root,
+            test_cmd,
+            timeout,
+            full_output: false,
+            cap: DEFAULT_CAP,
+            cancel: None,
+            git_ref: None,
+            preflight_uncommitted: false,
+        }
     }
 }
 
@@ -66,16 +80,28 @@ pub struct Ready {
     preflight: Value,
     started: Instant,
     commit: Option<String>,
+    worktree_warning: Option<String>,
 }
 
-/// Check the edits, make the copy and write the edits into it. A bad `ref`
-/// and a copy too deep for Windows are refusals.
+/// Check the edits, make the copy and write the edits into it. A bad `ref`,
+/// a `PA-06` detached-worktree uncommitted preflight, and a copy too deep for
+/// Windows are refusals.
 pub fn prepare(request: &VerifyRequest) -> Result<Stage, Refusal> {
     let static_analysis = static_analysis(&request.edits);
     let preflight = preflight(&request.edits);
+    let cmd_label = if request.test_cmd.is_empty() { "test_cmd".to_string() } else { request.test_cmd.join(" ") };
     // An edit with unbalanced brackets cannot pass. Say so now instead of
     // copying the project and running tests that may not even import it.
     if crate::canon::get(&preflight, "ok").and_then(crate::canon::as_bool) == Some(false) {
+        let first_issue = crate::canon::get(&preflight, "issues")
+            .and_then(crate::canon::as_array)
+            .and_then(|a| a.first())
+            .and_then(crate::canon::as_str)
+            .unwrap_or("preflight bracket check failed");
+        let ledger_entries = vec![
+            LedgerEntry::new("trammel_preflight", LedgerStatus::Fail, first_issue),
+            LedgerEntry::new(&cmd_label, LedgerStatus::NotRun, "skipped because bracket preflight failed"),
+        ];
         return Ok(Stage::Done(crate::canon::obj(vec![
             ("success", Value::Bool(false)),
             ("score", Value::Float(0.0)),
@@ -84,9 +110,11 @@ pub fn prepare(request: &VerifyRequest) -> Result<Stage, Refusal> {
             ("truncated", Value::Bool(false)),
             ("static_analysis", static_analysis),
             ("preflight", preflight),
+            ("tool_ledger", ledger::to_value(&ledger_entries)),
         ])));
     }
     if request.test_cmd.is_empty() {
+        let ledger_entries = vec![LedgerEntry::new("test_cmd", LedgerStatus::NotRun, "no test command configured or detected")];
         return Ok(Stage::Done(crate::canon::obj(vec![
             ("success", Value::Bool(false)),
             ("score", Value::Float(0.0)),
@@ -94,8 +122,35 @@ pub fn prepare(request: &VerifyRequest) -> Result<Stage, Refusal> {
             ("truncated", Value::Bool(false)),
             ("static_analysis", static_analysis),
             ("preflight", preflight),
+            ("tool_ledger", ledger::to_value(&ledger_entries)),
         ])));
     }
+    // PA-06 (#45): guard against running uncommitted-diff preflight inside a
+    // detached-HEAD worktree or against a committed-only ref.
+    let wt = crate::gitref::worktree_state(&request.root);
+    if request.preflight_uncommitted {
+        if request.git_ref.is_some() {
+            return Err(Refusal {
+                code: "detached_worktree_preflight",
+                message: "refused uncommitted-diff preflight with ref set (PA-06): a ref checkout reflects only committed HEAD and hides uncommitted working-tree changes".into(),
+                hint: "Omit ref to verify uncommitted changes in the working tree, or pass verify_fix: true with base_ref for two-phase causal proof".into(),
+            });
+        }
+        if wt.in_git && wt.detached_head {
+            return Err(Refusal {
+                code: "detached_worktree_preflight",
+                message: "refused uncommitted-diff preflight inside a detached-HEAD worktree (PA-06): detached worktrees see only committed HEAD".into(),
+                hint: "Run uncommitted preflight from the active branch working tree, or pass verify_fix: true with base_ref".into(),
+            });
+        }
+    }
+    let worktree_warning = if wt.in_git && wt.detached_head && wt.linked_worktree && request.git_ref.is_none() {
+        Some("PA-06 warning: running inside a detached-HEAD linked worktree; uncommitted edits in the main working tree are not visible here".to_string())
+    } else if wt.in_git && wt.dirty && request.git_ref.is_some() {
+        Some("PA-06 warning: ref verifies only the committed snapshot and ignores uncommitted working-tree changes; omit ref or use verify_fix: true for uncommitted preflight".to_string())
+    } else {
+        None
+    };
     let started = Instant::now();
     let commit = match &request.git_ref {
         None => None,
@@ -117,7 +172,7 @@ pub fn prepare(request: &VerifyRequest) -> Result<Stage, Refusal> {
             return Ok(Stage::Done(fail(&err, static_analysis, preflight)));
         }
     }
-    Ok(Stage::Ready(Box::new(Ready { ws, static_analysis, preflight, started, commit })))
+    Ok(Stage::Ready(Box::new(Ready { ws, static_analysis, preflight, started, commit, worktree_warning })))
 }
 
 fn too_long(tree: &Path, len: &PathLen) -> Refusal {
@@ -135,14 +190,19 @@ fn too_long(tree: &Path, len: &PathLen) -> Refusal {
 pub fn verify(request: &VerifyRequest) -> Value {
     match prepare(request) {
         Ok(stage) => finish(stage, request),
-        Err(refusal) => crate::canon::obj(vec![
-            ("success", Value::Bool(false)),
-            ("score", Value::Float(0.0)),
-            ("refused", Value::string(refusal.code)),
-            ("trace", Value::string(refusal.message)),
-            ("hint", Value::string(refusal.hint)),
-            ("truncated", Value::Bool(false)),
-        ]),
+        Err(refusal) => {
+            let cmd = if request.test_cmd.is_empty() { "verify_step".to_string() } else { request.test_cmd.join(" ") };
+            let ledger_entries = vec![LedgerEntry::new(&cmd, LedgerStatus::NotRun, format!("refused ({}): {}", refusal.code, refusal.message))];
+            crate::canon::obj(vec![
+                ("success", Value::Bool(false)),
+                ("score", Value::Float(0.0)),
+                ("refused", Value::string(refusal.code)),
+                ("trace", Value::string(refusal.message)),
+                ("hint", Value::string(refusal.hint)),
+                ("truncated", Value::Bool(false)),
+                ("tool_ledger", ledger::to_value(&ledger_entries)),
+            ])
+        }
     }
 }
 
@@ -155,7 +215,7 @@ pub fn finish(stage: Stage, request: &VerifyRequest) -> Value {
 }
 
 fn run(ready: Ready, request: &VerifyRequest) -> Value {
-    let Ready { ws, static_analysis, preflight, started, commit } = ready;
+    let Ready { ws, static_analysis, preflight, started, commit, worktree_warning } = ready;
     let mut env: Vec<(&str, PathBuf)> = Vec::new();
     if let Some(target) = &ws.target { env.push(("CARGO_TARGET_DIR", target.clone())); }
     let outcome = run_cmd(&ws.tree, &request.test_cmd, request.timeout, &env, request.cancel.as_deref());
@@ -173,23 +233,73 @@ fn run(ready: Ready, request: &VerifyRequest) -> Value {
         ws.path_len.longest, ws.path_len.example, crate::pathlen::WINDOWS_MAX
     ));
     ws.finish();
-    let failed = if outcome.success { Vec::new() } else { crate::testfail::failed_tests(&format!("{}\n{}", outcome.output, outcome.trace)) };
-    let (trace, truncated) = cap_text(&outcome.trace, request.cap, request.full_output);
+    let combined = format!("{}\n{}", outcome.output, outcome.trace);
+    let test_counts = crate::testfail::parse_counts(&combined);
+    let denominator_failure = if outcome.success {
+        test_counts.as_ref().and_then(crate::testfail::TestCounts::denominator_error)
+    } else {
+        None
+    };
+    let effective_success = outcome.success && denominator_failure.is_none();
+    let failed = if effective_success { Vec::new() } else { crate::testfail::failed_tests(&combined) };
+    let full_trace = match &denominator_failure {
+        Some(reason) if outcome.trace.trim().is_empty() => reason.clone(),
+        Some(reason) => format!("{}\n{reason}", outcome.trace),
+        None => outcome.trace.clone(),
+    };
+    let (trace, truncated) = cap_text(&full_trace, request.cap, request.full_output);
     let (output, out_trunc) = cap_text(&outcome.output, request.cap, request.full_output);
+    let elapsed_s = crate::canon::py_round(started.elapsed().as_secs_f64(), 1);
+    let cmd_name = request.test_cmd.join(" ");
+    let mut ledger_entries = Vec::new();
+    if !request.edits.is_empty() {
+        ledger_entries.push(LedgerEntry::new(
+            "trammel_preflight",
+            LedgerStatus::Pass,
+            format!("bracket check passed for {} edited file(s)", request.edits.len()),
+        ));
+    }
+    let primary_entry = if outcome.not_installed {
+        LedgerEntry::new(&cmd_name, LedgerStatus::NotInstalled, format!("{} not found on PATH", request.test_cmd.first().map(String::as_str).unwrap_or("command")))
+    } else if let Some(reason) = outcome.unsupported_env.clone().or_else(|| (!effective_success).then(|| ledger::detect_unsupported_env(&combined)).flatten()) {
+        LedgerEntry::new(&cmd_name, LedgerStatus::UnsupportedEnv, reason)
+    } else if outcome.cancelled {
+        LedgerEntry::new(&cmd_name, LedgerStatus::NotRun, "cancelled by cancel_job before completion")
+    } else if outcome.timed_out {
+        LedgerEntry::new(&cmd_name, LedgerStatus::Fail, format!("timed out after {}s", request.timeout.as_secs()))
+    } else if let Some(reason) = &denominator_failure {
+        LedgerEntry::new(&cmd_name, LedgerStatus::Fail, reason)
+    } else if effective_success {
+        let ev = test_counts.as_ref().map(crate::testfail::TestCounts::evidence_line).unwrap_or_else(|| format!("exit 0 in {elapsed_s}s"));
+        LedgerEntry::new(&cmd_name, LedgerStatus::Pass, ev)
+    } else {
+        let ev = if let Some(counts) = &test_counts {
+            counts.evidence_line()
+        } else {
+            let line = crate::testfail::summary(&combined, 180);
+            if line.trim().is_empty() { "command exited non-zero".to_string() } else { line }
+        };
+        LedgerEntry::new(&cmd_name, LedgerStatus::Fail, ev)
+    };
+    ledger_entries.push(primary_entry);
     let mut out = crate::canon::obj(vec![
-        ("success", Value::Bool(outcome.success)),
-        ("score", Value::Float(if outcome.success { 1.0 } else { 0.0 })),
+        ("success", Value::Bool(effective_success)),
+        ("score", Value::Float(if effective_success { 1.0 } else { 0.0 })),
         ("output", Value::string(output)),
         ("trace", Value::string(trace)),
         ("truncated", Value::Bool(truncated || out_trunc)),
-        ("elapsed_s", Value::Float(crate::canon::py_round(started.elapsed().as_secs_f64(), 1))),
+        ("elapsed_s", Value::Float(elapsed_s)),
         ("timeout_s", Value::Int(request.timeout.as_secs() as i64)),
         ("copy", copy),
         ("source", Value::string(if commit.is_some() { "commit" } else { "working_tree" })),
         ("left_behind", left.value()),
         ("static_analysis", static_analysis),
         ("preflight", preflight),
+        ("tool_ledger", ledger::to_value(&ledger_entries)),
     ]);
+    if let Some(counts) = test_counts { crate::canon::insert(&mut out, "test_counts", counts.value()); }
+    if let Some(reason) = denominator_failure { crate::canon::insert(&mut out, "denominator_failure", Value::string(reason)); }
+    if let Some(warning) = worktree_warning { crate::canon::insert(&mut out, "worktree_warning", Value::string(warning)); }
     if let Some(id) = commit {
         crate::canon::insert(&mut out, "commit", Value::string(id));
         if let Some(name) = &request.git_ref { crate::canon::insert(&mut out, "ref", Value::string(name.clone())); }
@@ -214,7 +324,15 @@ fn run(ready: Ready, request: &VerifyRequest) -> Value {
     out
 }
 
-struct Ran { success: bool, output: String, trace: String, timed_out: bool, cancelled: bool }
+struct Ran {
+    success: bool,
+    output: String,
+    trace: String,
+    timed_out: bool,
+    cancelled: bool,
+    not_installed: bool,
+    unsupported_env: Option<String>,
+}
 
 /// Finds `name` on `path` the way a Windows shell does: every `PATHEXT` suffix in
 /// order, so `npm` finds `npm.cmd`. A hit under `Microsoft\WindowsApps` is only a
@@ -303,15 +421,32 @@ fn text_of(buffer: &Arc<Mutex<Vec<u8>>>) -> String {
 }
 
 fn run_cmd(cwd: &Path, cmd: &[String], timeout: Duration, env: &[(&str, PathBuf)], cancel: Option<&AtomicBool>) -> Ran {
-    let failed = |trace: String| Ran { success: false, output: String::new(), trace, timed_out: false, cancelled: false };
-    if cmd.is_empty() { return failed("empty test command".into()); }
+    let failed = |trace: String, not_installed: bool, unsupported_env: Option<String>| Ran {
+        success: false,
+        output: String::new(),
+        trace,
+        timed_out: false,
+        cancelled: false,
+        not_installed,
+        unsupported_env,
+    };
+    if cmd.is_empty() { return failed("empty test command".into(), false, None); }
     let mut command = Command::new(program(&cmd[0]));
     command.args(&cmd[1..]).current_dir(cwd).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     for (key, value) in env { command.env(key, value); }
     crate::killtree::prepare(&mut command);
     let mut child = match command.spawn() {
         Ok(child) => child,
-        Err(err) => return failed(format!("could not start {}: {err}. Pass test_cmd or set it in .trammel.json", cmd[0])),
+        Err(err) => {
+            let not_installed = err.kind() == ErrorKind::NotFound;
+            let unsupported = matches!(err.kind(), ErrorKind::PermissionDenied | ErrorKind::Unsupported)
+                .then(|| format!("could not execute {}: {err}", cmd[0]));
+            return failed(
+                format!("could not start {}: {err}. Pass test_cmd or set it in .trammel.json", cmd[0]),
+                not_installed,
+                unsupported,
+            );
+        }
     };
     // Everything the command starts is in one group, stopped with it below:
     // no process outlives the run, whether it ends, times out or is cancelled.
@@ -330,7 +465,7 @@ fn run_cmd(cwd: &Path, cmd: &[String], timeout: Duration, env: &[(&str, PathBuf)
             join_briefly(out_reader, err_reader);
             let why = if cancelled { "cancelled by cancel_job".to_string() } else { format!("test command exceeded {}s and was stopped with every process it started", timeout.as_secs()) };
             let trace = format!("{why}\n{}", text_of(&stderr));
-            return Ran { success: false, output: text_of(&stdout), trace, timed_out: !cancelled, cancelled };
+            return Ran { success: false, output: text_of(&stdout), trace, timed_out: !cancelled, cancelled, not_installed: false, unsupported_env: None };
         }
         match child.try_wait() {
             Ok(Some(status)) => {
@@ -338,12 +473,12 @@ fn run_cmd(cwd: &Path, cmd: &[String], timeout: Duration, env: &[(&str, PathBuf)
                 // hold the pipes open (and the readers with them): stop it.
                 tree.stop();
                 join_briefly(out_reader, err_reader);
-                return Ran { success: status.success(), output: text_of(&stdout), trace: text_of(&stderr), timed_out: false, cancelled: false };
+                return Ran { success: status.success(), output: text_of(&stdout), trace: text_of(&stderr), timed_out: false, cancelled: false, not_installed: false, unsupported_env: None };
             }
             Ok(None) => std::thread::sleep(Duration::from_millis(5)),
             Err(err) => {
                 tree.stop();
-                return failed(err.to_string());
+                return failed(err.to_string(), false, None);
             }
         }
     }
@@ -412,6 +547,7 @@ fn static_analysis(edits: &[(String, String)]) -> Value {
 }
 
 fn fail(message: &str, static_analysis: Value, preflight: Value) -> Value {
+    let ledger_entries = vec![LedgerEntry::new("trammel_verify", LedgerStatus::Fail, message)];
     crate::canon::obj(vec![
         ("success", Value::Bool(false)),
         ("score", Value::Float(0.0)),
@@ -419,6 +555,7 @@ fn fail(message: &str, static_analysis: Value, preflight: Value) -> Value {
         ("truncated", Value::Bool(false)),
         ("static_analysis", static_analysis),
         ("preflight", preflight),
+        ("tool_ledger", ledger::to_value(&ledger_entries)),
     ])
 }
 
@@ -569,9 +706,13 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
-    /// A command that prints a line, then sleeps for about `secs` seconds.
+    /// A command that prints a line, then sleeps for about `secs` seconds without needing network access.
     fn slow(secs: u32) -> Vec<String> {
-        if cfg!(windows) { vec!["cmd".into(), "/C".into(), format!("echo started & ping -n {} 127.0.0.1 >nul", secs + 1)] } else { vec!["sh".into(), "-c".into(), format!("echo started; sleep {secs}")] }
+        if cfg!(windows) {
+            vec!["cmd".into(), "/C".into(), format!("echo started & powershell -NoProfile -NonInteractive -Command Start-Sleep -Seconds {secs}")]
+        } else {
+            vec!["sh".into(), "-c".into(), format!("echo started; sleep {secs}")]
+        }
     }
 
     #[test]
@@ -598,7 +739,7 @@ mod tests {
         if cfg!(windows) {
             let wait = if stay { "; Start-Sleep 60" } else { "" };
             vec!["powershell".into(), "-NoProfile".into(), "-NonInteractive".into(), "-Command".into(),
-                format!("$p = Start-Process -FilePath ping -ArgumentList '-n','60','127.0.0.1' -WindowStyle Hidden -PassThru; Set-Content -Path '{}' -Value $p.Id{wait}", pid.display())]
+                format!("$p = Start-Process -FilePath powershell -ArgumentList '-NoProfile','-NonInteractive','-Command','Start-Sleep 60' -WindowStyle Hidden -PassThru; Set-Content -Path '{}' -Value $p.Id{wait}", pid.display())]
         } else {
             let wait = if stay { "; wait" } else { "" };
             vec!["sh".into(), "-c".into(), format!("sleep 60 & echo $! > '{}'{wait}", pid.display())]

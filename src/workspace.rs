@@ -33,7 +33,7 @@ use crate::walk::{is_ignored_dir, rel_slash};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const SLOTS: usize = 4;
@@ -591,10 +591,8 @@ pub fn project_files(root: &Path) -> Vec<String> {
 /// that no .gitignore excludes. None when git is missing or `root` is not in
 /// a work tree.
 pub fn git_files(root: &Path) -> Option<Vec<String>> {
-    let out = Command::new(crate::harness::program("git"))
-        .arg("-C").arg(root)
+    let out = crate::gitref::git_cmd(root)
         .args(["ls-files", "-z", "--cached", "--others", "--exclude-standard"])
-        .stdin(Stdio::null())
         .stderr(Stdio::null())
         .output()
         .ok()?;

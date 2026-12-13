@@ -59,11 +59,11 @@ fn rust(src: &str) -> Vec<(String, &'static str)> {
     for line in logical_lines(src) {
         let rest = strip_vis(&line);
         let rest = rest.strip_prefix("async").map(|s| s.trim_start()).unwrap_or(rest);
-        if let Some(name) = rest.strip_prefix("fn").and_then(|s| ident_after_ws(s)) {
+        if let Some(name) = rest.strip_prefix("fn").and_then(ident_after_ws) {
             push(&mut out, name, "function");
         }
         for (kw, kind) in [("struct", "struct"), ("enum", "enum"), ("trait", "trait"), ("type", "type_alias")] {
-            if let Some(name) = rest.strip_prefix(kw).and_then(|s| ident_after_ws(s)) {
+            if let Some(name) = rest.strip_prefix(kw).and_then(ident_after_ws) {
                 push(&mut out, name, kind);
             }
         }
@@ -493,8 +493,8 @@ fn const_fn(line: &str) -> Option<String> {
         if let Some(after) = rest.strip_prefix(kw) {
             let name = ident_at(after.trim_start())?;
             let tail = after.trim_start()[name.len()..].trim_start();
-            if tail.starts_with('=') {
-                let rhs = tail[1..].trim_start();
+            if let Some(after_eq) = tail.strip_prefix('=') {
+                let rhs = after_eq.trim_start();
                 if rhs.starts_with('(') || rhs.starts_with("async") || rhs.starts_with("function") {
                     return Some(name);
                 }

@@ -15,6 +15,12 @@ pub struct Engine {
     direct: BTreeMap<String, BTreeSet<String>>,
 }
 
+impl Default for Engine {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl Engine {
     pub fn new() -> Engine {
         Engine::from_text(PATTERNS)
@@ -232,8 +238,8 @@ fn file_access_paths(text: &str) -> Vec<String> {
         let mut rest = text;
         while let Some(at) = rest.find(marker) {
             let after = rest[at + marker.len()..].trim_start();
-            if after.starts_with('(') {
-                let inner = after[1..].trim_start();
+            if let Some(after_paren) = after.strip_prefix('(') {
+                let inner = after_paren.trim_start();
                 if let Some(path) = quoted(inner) {
                     let path = path.trim_start_matches("./");
                     if !path.starts_with('/') { out.push(path.to_string()); }

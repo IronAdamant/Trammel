@@ -86,9 +86,7 @@ pub fn py_round(value: f64, digits: i32) -> f64 {
     let frac = abs - floor;
     let mut rounded = if frac > 0.5 + 1e-12 {
         floor + 1.0
-    } else if frac < 0.5 - 1e-12 {
-        floor
-    } else if (floor as i64) % 2 == 0 {
+    } else if frac < 0.5 - 1e-12 || (floor as i64) % 2 == 0 {
         floor
     } else {
         floor + 1.0

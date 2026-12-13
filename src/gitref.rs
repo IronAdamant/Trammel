@@ -9,10 +9,90 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-fn git(dir: &Path) -> Command {
+/// Build a `git` command targeting `dir` that never takes optional locks or
+/// prompts on stdin/terminal (`PA-03` `#144`).
+pub(crate) fn git_cmd(dir: &Path) -> Command {
     let mut cmd = Command::new(crate::harness::program("git"));
-    cmd.arg("-C").arg(dir).stdin(Stdio::null());
+    cmd.arg("--no-optional-locks")
+        .arg("-C")
+        .arg(dir)
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .stdin(Stdio::null());
     cmd
+}
+
+fn git(dir: &Path) -> Command {
+    git_cmd(dir)
+}
+
+/// Snapshot of a repository's worktree/HEAD posture for `PA-06` `#45`
+/// detached-worktree preflight checks.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct WorktreeState {
+    pub in_git: bool,
+    pub detached_head: bool,
+    pub linked_worktree: bool,
+    pub dirty: bool,
+}
+
+/// Inspect whether `root` is inside a git worktree, on a detached HEAD,
+/// inside a linked worktree (`git worktree add`), and/or has uncommitted changes.
+pub fn worktree_state(root: &Path) -> WorktreeState {
+    let inside = git(root)
+        .args(["rev-parse", "--is-inside-work-tree"])
+        .stderr(Stdio::null())
+        .output()
+        .map(|o| o.status.success() && text(&o) == "true")
+        .unwrap_or(false);
+    if !inside {
+        return WorktreeState::default();
+    }
+    let has_head = git(root)
+        .args(["rev-parse", "--verify", "--quiet", "HEAD"])
+        .stderr(Stdio::null())
+        .output()
+        .map(|o| o.status.success())
+        .unwrap_or(false);
+    let on_branch = git(root)
+        .args(["symbolic-ref", "--quiet", "HEAD"])
+        .stderr(Stdio::null())
+        .output()
+        .map(|o| o.status.success())
+        .unwrap_or(false);
+    let detached_head = has_head && !on_branch;
+    let git_dir = git(root)
+        .args(["rev-parse", "--git-dir"])
+        .stderr(Stdio::null())
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| text(&o));
+    let common_dir = git(root)
+        .args(["rev-parse", "--git-common-dir"])
+        .stderr(Stdio::null())
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| text(&o));
+    let linked_worktree = match (git_dir, common_dir) {
+        (Some(gd), Some(cd)) => {
+            let resolve_rel = |p: String| {
+                let pb = PathBuf::from(&p);
+                let abs = if pb.is_absolute() { pb } else { root.join(pb) };
+                std::fs::canonicalize(&abs).unwrap_or(abs)
+            };
+            resolve_rel(gd) != resolve_rel(cd)
+        }
+        _ => false,
+    };
+    let dirty = git(root)
+        .args(["status", "--porcelain=v1", "--", ".", ":(exclude).trammel"])
+        .stderr(Stdio::null())
+        .output()
+        .map(|o| o.status.success() && !o.stdout.is_empty())
+        .unwrap_or(false);
+    WorktreeState { in_git: true, detached_head, linked_worktree, dirty }
 }
 
 fn text(out: &std::process::Output) -> String {

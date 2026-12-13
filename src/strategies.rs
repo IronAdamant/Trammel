@@ -4,10 +4,12 @@ use crate::json::Value;
 use crate::topo::topological_sort;
 use std::collections::{BTreeMap, BTreeSet};
 
+pub type StrategyOrder = fn(&[Value], &BTreeMap<String, Vec<String>>) -> Vec<Value>;
+
 pub struct Strategy {
     pub name: &'static str,
     pub description: &'static str,
-    pub order: fn(&[Value], &BTreeMap<String, Vec<String>>) -> Vec<Value>,
+    pub order: StrategyOrder,
 }
 
 pub fn builtin() -> &'static [Strategy] {
@@ -124,7 +126,7 @@ fn parent(path: &str) -> String {
 
 fn order_critical_path(steps: &[Value], graph: &BTreeMap<String, Vec<String>>) -> Vec<Value> {
     let (mut active, skipped) = split(steps);
-    let files: BTreeSet<String> = active.iter().map(|s| file_of(s)).collect();
+    let files: BTreeSet<String> = active.iter().map(file_of).collect();
     let mut depth = BTreeMap::new();
     for step in &active {
         let start = file_of(step);
@@ -177,7 +179,7 @@ fn order_critical_path(steps: &[Value], graph: &BTreeMap<String, Vec<String>>) -
 
 fn order_cohesion(steps: &[Value], graph: &BTreeMap<String, Vec<String>>) -> Vec<Value> {
     let (active, skipped) = split(steps);
-    let files: BTreeSet<String> = active.iter().map(|s| file_of(s)).collect();
+    let files: BTreeSet<String> = active.iter().map(file_of).collect();
     let mut adj: BTreeMap<String, BTreeSet<String>> = files.iter().map(|f| (f.clone(), BTreeSet::new())).collect();
     for (file, deps) in graph {
         if !files.contains(file) {
@@ -209,7 +211,7 @@ fn order_cohesion(steps: &[Value], graph: &BTreeMap<String, Vec<String>>) -> Vec
         }
         components.push(component);
     }
-    components.sort_by(|a, b| b.len().cmp(&a.len()));
+    components.sort_by_key(|c| std::cmp::Reverse(c.len()));
     let mut file_order = Vec::new();
     for component in components {
         if component.len() == 1 {
@@ -288,7 +290,7 @@ fn order_hub_first(steps: &[Value], graph: &BTreeMap<String, Vec<String>>) -> Ve
 fn order_test_adjacent(steps: &[Value], _graph: &BTreeMap<String, Vec<String>>) -> Vec<Value> {
     let (mut active, skipped) = split(steps);
     let bases: BTreeSet<String> = active.iter().map(|s| stem(&file_of(s))).collect();
-    active.sort_by(|a, b| has_test(b, &bases).cmp(&has_test(a, &bases)));
+    active.sort_by_key(|s| std::cmp::Reverse(has_test(s, &bases)));
     active.extend(skipped);
     active
 }

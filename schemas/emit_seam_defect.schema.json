@@ -1,0 +1,7 @@
+{
+ "title": "emit_seam_defect",
+ "schema_version": "4.0.0",
+ "type": "object",
+ "additionalProperties": true,
+ "description": "JSON result of trammel emit_seam_defect"
+}

@@ -23,7 +23,7 @@ use crate::canon;
 use crate::hash::sha256_hex;
 use crate::json::Value;
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 /// Receipts kept; the oldest go first past this.
 pub const KEEP: usize = 400;
@@ -51,10 +51,8 @@ pub struct Tree {
 }
 
 fn git(root: &Path, args: &[&str]) -> Option<Vec<u8>> {
-    let out = Command::new(crate::harness::program("git"))
-        .arg("-C").arg(root)
+    let out = crate::gitref::git_cmd(root)
         .args(args)
-        .stdin(Stdio::null())
         .stderr(Stdio::null())
         .output()
         .ok()?;

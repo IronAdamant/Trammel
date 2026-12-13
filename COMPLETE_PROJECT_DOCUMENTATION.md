@@ -1,8 +1,8 @@
 # Trammel: project documentation index
 
-**Updated:** 2026-11-04
-**Version:** 4.3.1 (Rust binary and npm; Cargo.toml is the source).
-**Purpose:** Dependency-aware planning, isolated verification, and recipe memory for coding agents. One std-only crate. Two binaries. 33 MCP tools, 13 primary. Store is `.trammel/`.
+**Updated:** 2026-12-13
+**Version:** 4.7.0 (Rust binary and npm; Cargo.toml is the source).
+**Purpose:** Dependency-aware planning, isolated verification, and recipe memory for coding agents. One std-only crate. Two binaries. 39 MCP tools, 16 primary. Store is `.trammel/`.
 
 ## Removed in 4.0.0
 
@@ -203,6 +203,10 @@ The Python package and its tooling left this repository in 4.0.0. Nothing here b
 | `src/lang/python_symbols/mod.rs` | Python symbol extraction |
 | `src/lang/symbols.rs` | Hand-written symbol scanners |
 | `src/lib.rs` | Crate root and version constants |
+| `src/capsule.rs` | FailureCapsule validation, safe path-scoped rollback_step/record_attempt, Stagnation Breaker |
+| `src/ledger.rs` | Uniform 5-state honest tool_ledger (PASS/FAIL/NOT_INSTALLED/UNSUPPORTED_ENV/NOT_RUN) |
+| `src/seam.rs` | Frozen seam contract refs and cross-wave SEAM_DEFECT_SIGNAL (reopen_count <= 1) |
+| `src/verify_fix.rs` | Two-phase causal fix verification (PRE_FIX_RED -> POST_FIX_GREEN) |
 | `src/main.rs` | trammel binary |
 | `src/mcp.rs` | Stdio MCP server |
 | `src/migrate.rs` | Read-only import of trammel.db |
@@ -287,6 +291,10 @@ The Python package and its tooling left this repository in 4.0.0. Nothing here b
 | `tests/four_claims.rs` | Four processes claim one store |
 | `tests/goldens/test_farm_decompose.json` | Frozen decompose output, timings removed |
 | `tests/npm_packages.rs` | npm names, bins, and release.yml publish order |
+| `tests/section2_evolution.rs` | Section 2 end-to-end tests: FailureCapsule/rollback/stagnation, seam defects, verify_fix, denominator honesty, tool_ledger, trajectories, #153 read non-creation, git locks, #190 doc parity |
+| `schemas/record_attempt.schema.json` | Result schema for record_attempt |
+| `schemas/rollback_step.schema.json` | Result schema for rollback_step |
+| `schemas/emit_seam_defect.schema.json` | Result schema for emit_seam_defect |
 | `wiki-local/glossary.md` | Current terms |
 | `wiki-local/index.md` | Local wiki hub |
 | `wiki-local/spec-project.md` | Short Rust product spec |

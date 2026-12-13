@@ -129,8 +129,10 @@ fn migrate_cmd(args: &[String], cwd: &std::path::Path, store: Option<&std::path:
 
 fn dump_cmd(cwd: &std::path::Path, store: Option<&std::path::Path>, human: bool) -> Result<ExitCode, Failure> {
     let dir = store_dir(&find_root(cwd), store);
-    let opened = Store::open_shared(&dir).map_err(|e| Failure::new("store", e, ""))?;
-    let doc = opened.document().clone();
+    let doc = match Store::open_existing_shared(&dir).map_err(|e| Failure::new("store", e, ""))? {
+        Some(opened) => opened.document().clone(),
+        None => crate::store::empty_document(),
+    };
     if human {
         println!("{}", crate::canon::stable_pretty(&doc));
     } else if let Value::Object(pairs) = doc {
