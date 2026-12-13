@@ -26,6 +26,7 @@ Older Python releases are frozen and unsupported and are not part of this reposi
 - Added `src/seam.rs` (frozen `seam_contracts` on `start_plan` steps + `emit_seam_defect` enforcing `reopen_count <= 1` -> `HALT_ESCALATE`).
 - Added `src/ledger.rs` (uniform 5-state `tool_ledger`: `PASS|FAIL|NOT_INSTALLED|UNSUPPORTED_ENV|NOT_RUN`) and `src/verify_fix.rs` (dual-phase `verify_fix` `PRE_FIX_RED` -> `POST_FIX_GREEN` rejecting green-on-base as `NON_CAUSAL_TEST_FAIL`), plus `PA-06` detached-worktree preflight refusal/warning and 6-runner denominator-honesty parsing in `src/testfail.rs`.
 - Wired stored `trajectories` win rates into `explore`/`list_strategies`, guarded all read-only tools against creating `.trammel/` on untouched repos (`#153`), routed all git spawns through `gitref::git_cmd` with `--no-optional-locks` and `GIT_OPTIONAL_LOCKS=0`, refreshed docs to `16` primary / `39` total tools, and added `tests/section2_evolution.rs` (including `#190` doc parity).
+- Hardened `edits_field` in `src/tools.rs` so non-array, non-null values for `edits` or `test_edits` fail closed with `bad_edit` instead of silently coercing to empty edits, with regression coverage in `tests/section2_evolution.rs`.
 
 ---
 

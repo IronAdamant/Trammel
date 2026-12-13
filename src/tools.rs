@@ -522,6 +522,7 @@ struct Identity {
 fn verify_step(args: &Value, fallback: &Path, store_path: &Path, held: Option<&mut Store>) -> Result<Value, Failure> {
     let root = arg_path(args, "project_root").unwrap_or_else(|| fallback.to_path_buf());
     let edits = edits_of(args)?;
+    let test_edits = edits_field(args, "test_edits")?;
     let full = crate::canon::get(args, "full_output").and_then(crate::canon::as_bool).unwrap_or(false);
     let background = crate::canon::get(args, "background").and_then(crate::canon::as_bool).unwrap_or(false);
     // C6: block until the run ends, unless the caller asks for an early
@@ -575,7 +576,6 @@ fn verify_step(args: &Value, fallback: &Path, store_path: &Path, held: Option<&m
             .map(str::to_string)
             .or_else(|| git_ref.clone())
             .unwrap_or_else(|| "HEAD".to_string());
-        let test_edits = edits_field(args, "test_edits")?;
         let test_files = string_list(args, "test_files");
         let base_commit = crate::gitref::resolve(&root, &base_ref).map_err(|message| {
             Failure::new("bad_ref", message, "Pass base_ref as a branch, tag or commit id (default HEAD) in this git repository")
@@ -1056,15 +1056,26 @@ fn empty_usage() -> Value {
     ])
 }
 
-/// `edits` as (path, content). An edit without a string path, or whose
-/// content is not a string, is refused: writing it as an empty file would
+/// `edits` (or `test_edits`) as (path, content). A non-array, non-null value,
+/// or an edit without a string path or whose content is not a string, is
+/// refused: silently dropping edits or writing an empty file would pass or
 /// fail the tests for a reason the caller cannot see.
 fn edits_of(args: &Value) -> Result<Vec<(String, String)>, Failure> {
     edits_field(args, "edits")
 }
 
 fn edits_field(args: &Value, key: &str) -> Result<Vec<(String, String)>, Failure> {
-    let Some(items) = crate::canon::get(args, key).and_then(crate::canon::as_array) else { return Ok(Vec::new()) };
+    let items = match crate::canon::get(args, key) {
+        None | Some(Value::Null) => return Ok(Vec::new()),
+        Some(Value::Array(items)) => items,
+        Some(_) => {
+            return Err(Failure::new(
+                "bad_edit",
+                format!("{key} must be an array of {{path, content}} objects"),
+                format!("Pass {key} as a JSON array of {{path, content}} objects, e.g. [{{\"path\": \"...\", \"content\": \"...\"}}]"),
+            ));
+        }
+    };
     let mut out = Vec::with_capacity(items.len());
     for (i, item) in items.iter().enumerate() {
         let path = crate::canon::get(item, "path").or_else(|| crate::canon::get(item, "file")).and_then(crate::canon::as_str)

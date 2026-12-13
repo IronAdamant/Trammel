@@ -1079,3 +1079,144 @@ fn doc_parity_matches_live_tool_surface_and_schemas() {
         switches.err()
     );
 }
+
+#[test]
+fn edits_and_test_edits_reject_non_array_values_while_allowing_missing_null_and_arrays() {
+    let dir = init_repo("edits-validation");
+    let root_arg = ("project_root", Value::string(dir.display().to_string()));
+    let pass_cmd = Value::Array(
+        trammel::harness::no_op_cmd()
+            .into_iter()
+            .map(Value::String)
+            .collect(),
+    );
+
+    let single_obj = obj(vec![
+        ("path", Value::string("src/a.rs")),
+        ("content", Value::string("pub fn a() -> i32 { 2 }\n")),
+    ]);
+    let bad_values = vec![
+        ("object", single_obj.clone()),
+        ("string", Value::string("src/a.rs")),
+        ("int", Value::Int(1)),
+        ("float", Value::Float(1.5)),
+        ("bool", Value::Bool(true)),
+    ];
+
+    for (label, bad) in &bad_values {
+        let err = call_tool(
+            "verify_step",
+            obj(vec![
+                root_arg.clone(),
+                ("test_cmd", pass_cmd.clone()),
+                ("edits", bad.clone()),
+            ]),
+            &dir,
+        )
+        .unwrap_err();
+        assert_eq!(err.code, "bad_edit", "edits={label}");
+        assert!(
+            err.message.contains("edits") && err.message.contains("array"),
+            "edits={label}: {}",
+            err.message
+        );
+
+        let err = call_tool(
+            "verify_step",
+            obj(vec![
+                root_arg.clone(),
+                ("verify_fix", Value::Bool(true)),
+                ("base_ref", Value::string("HEAD")),
+                ("test_cmd", pass_cmd.clone()),
+                ("test_edits", bad.clone()),
+            ]),
+            &dir,
+        )
+        .unwrap_err();
+        assert_eq!(err.code, "bad_edit", "verify_fix test_edits={label}");
+        assert!(
+            err.message.contains("test_edits") && err.message.contains("array"),
+            "verify_fix test_edits={label}: {}",
+            err.message
+        );
+    }
+
+    // Omitted edits/test_edits works cleanly.
+    let omitted = call_tool(
+        "verify_step",
+        obj(vec![root_arg.clone(), ("test_cmd", pass_cmd.clone())]),
+        &dir,
+    )
+    .unwrap();
+    assert_eq!(get(&omitted, "success").and_then(as_bool), Some(true));
+
+    // Explicit null for edits and test_edits works cleanly.
+    let nulled = call_tool(
+        "verify_step",
+        obj(vec![
+            root_arg.clone(),
+            ("test_cmd", pass_cmd.clone()),
+            ("edits", Value::Null),
+            ("test_edits", Value::Null),
+        ]),
+        &dir,
+    )
+    .unwrap();
+    assert_eq!(get(&nulled, "success").and_then(as_bool), Some(true));
+
+    // Valid array for edits works cleanly.
+    let valid_edits = call_tool(
+        "verify_step",
+        obj(vec![
+            root_arg.clone(),
+            ("test_cmd", pass_cmd),
+            ("edits", Value::Array(vec![single_obj])),
+        ]),
+        &dir,
+    )
+    .unwrap();
+    assert_eq!(get(&valid_edits, "success").and_then(as_bool), Some(true));
+
+    // Valid arrays for both edits and test_edits work cleanly under verify_fix.
+    let causal_cmd = shell_cmd(
+        "findstr /C:marker_ok test_probe.txt >nul && findstr /C:fixed_value src\\a.rs >nul && (echo running 1 test& echo test probe ... ok& echo test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured& exit /b 0) || (echo running 1 test& echo test probe ... FAILED& echo test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured& exit /b 1)",
+        "if grep -q marker_ok test_probe.txt && grep -q fixed_value src/a.rs; then echo 'running 1 test'; echo 'test probe ... ok'; echo 'test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured'; exit 0; else echo 'running 1 test'; echo 'test probe ... FAILED'; echo 'test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured'; exit 1; fi",
+    );
+    let valid_vf = call_tool(
+        "verify_step",
+        obj(vec![
+            root_arg,
+            ("verify_fix", Value::Bool(true)),
+            ("base_ref", Value::string("HEAD")),
+            ("test_cmd", causal_cmd),
+            (
+                "test_edits",
+                Value::Array(vec![obj(vec![
+                    ("path", Value::string("test_probe.txt")),
+                    ("content", Value::string("marker_ok\n")),
+                ])]),
+            ),
+            (
+                "edits",
+                Value::Array(vec![obj(vec![
+                    ("path", Value::string("src/a.rs")),
+                    (
+                        "content",
+                        Value::string("pub fn a() -> i32 { 42 } // fixed_value\n"),
+                    ),
+                ])]),
+            ),
+        ]),
+        &dir,
+    )
+    .unwrap();
+    assert_eq!(
+        get(&valid_vf, "verify_fix_status").and_then(as_str),
+        Some("CAUSAL_VERIFIED"),
+        "{}",
+        stable(&valid_vf)
+    );
+
+    trammel::workspace::forget(&dir);
+    let _ = fs::remove_dir_all(&dir);
+}
