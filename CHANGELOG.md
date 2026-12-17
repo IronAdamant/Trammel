@@ -2,7 +2,7 @@
 
 Older Python releases (3.x and before) are frozen and unsupported and are not part of this repository. Notes below 4.0.0 describe that package. Its release notes are also in [docs/PYTHON_CHANGELOG.md](docs/PYTHON_CHANGELOG.md) and `LLM_Development.md`.
 
-## Unreleased
+## 4.8.0 - 2026-12-18
 
 - **Embedded Velum `crypto.rs` subset (`src/velum/`).** Replaced the local SHA-256 implementation in `src/hash.rs` with the verbatim embedded Velum core `src/velum/crypto.rs` (keeping `src/hash.rs` wrappers and MD5 intact), pinned in `tests/velum_copy.rs` and verified with `velum embed-check`. Removed `src/hash.rs` from `scripts/syntax_core_manifest.txt` (12 parser core files remain).
 - **Safe byte-snapshot `rollback_step` (from a field review).** `record_attempt` (`phase: "start"`) now saves exact pre-attempt file bytes (under `<store>/snapshots/`), Unix file modes, and git index entries for each declared file. `rollback_step` restores only files changed during the attempt back to those saved bytes (returning pre-attempt dirty files to their pre-attempt bytes instead of `HEAD`), restores git index entries via `git update-index --index-info`, deletes only regular files created during the attempt, never deletes pre-existing untracked files or directories, never follows symlinks, and never asks git to overwrite working files. With no open start snapshot, `rollback_step` changes nothing (`no_start_snapshot`) and explains how to take one; each snapshot is consumed once on rollback and closed on `phase: "pass"`.
