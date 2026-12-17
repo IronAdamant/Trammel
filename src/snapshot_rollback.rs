@@ -10,7 +10,7 @@ use crate::hash::sha256_hex;
 use crate::json::Value;
 use crate::snapshot::{
     apply_file_mode, entries_from_value, file_mode, has_symlink_parent, is_safe_copy_name,
-    normalize_scope, write_file_retry, RollbackOutcome, SnapshotEntry,
+    is_symlink_or_reparse, normalize_scope, write_file_retry, RollbackOutcome, SnapshotEntry,
 };
 use crate::snapshot_git::{git_index_entries, restore_git_index, IndexEntry};
 use std::collections::{BTreeMap, BTreeSet};
@@ -139,7 +139,7 @@ fn rollback_file_entry(
             ));
             return Ok(false);
         }
-        if !meta.file_type().is_symlink() && meta.is_file() {
+        if !is_symlink_or_reparse(&meta) && meta.is_file() {
             if let Ok(cur_bytes) = fs::read(abs) {
                 let mode_matches = entry
                     .mode
@@ -178,7 +178,7 @@ fn rollback_file_entry(
     }
     if !dry_run {
         if fs::symlink_metadata(abs)
-            .map(|m| m.file_type().is_symlink())
+            .map(|m| is_symlink_or_reparse(&m))
             .unwrap_or(false)
         {
             fs::remove_file(abs).map_err(|e| {

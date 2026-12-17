@@ -202,55 +202,75 @@ fn unittest(lines: &[&str]) -> Vec<(String, String)> {
     out
 }
 
-/// `____ test_name ____` sections under `= FAILURES =`; the `E` lines and
-/// the closing `file:line: Error` carry the message.
+/// `____ test_name ____` sections under `= FAILURES =`, or `FAILED <nodeid>`
+/// short summary lines when `--tb=no` / `--tb=line` omits section headers.
 fn pytest(lines: &[&str]) -> Vec<(String, String)> {
     let mut out = Vec::new();
-    let Some(start) = lines
+    if let Some(start) = lines
         .iter()
         .position(|l| l.starts_with('=') && l.contains(" FAILURES "))
-    else {
-        return out;
-    };
-    let header = |l: &str| -> Option<String> {
-        let t = l.trim();
-        if t.starts_with("___") && t.ends_with("___") {
-            let name = t.trim_matches('_').trim();
-            if !name.is_empty() {
-                return Some(name.to_string());
-            }
-        }
-        None
-    };
-    let mut i = start + 1;
-    while i < lines.len() && !lines[i].starts_with('=') {
-        if let Some(name) = header(lines[i]) {
-            let mut end = i + 1;
-            while end < lines.len() && header(lines[end]).is_none() && !lines[end].starts_with('=')
-            {
-                end += 1;
-            }
-            let body = &lines[i + 1..end];
-            let mut picked: Vec<&str> = body
-                .iter()
-                .copied()
-                .filter(|l| l.starts_with("E "))
-                .collect();
-            if let Some(last) = body.iter().rev().find(|l| !l.trim().is_empty()) {
-                if !picked.contains(last) {
-                    picked.push(last);
+    {
+        let header = |l: &str| -> Option<String> {
+            let t = l.trim();
+            if t.starts_with("___") && t.ends_with("___") {
+                let name = t.trim_matches('_').trim();
+                if !name.is_empty() {
+                    return Some(name.to_string());
                 }
             }
-            let text = if picked.is_empty() {
-                tail(&tidy(body))
-            } else {
-                head(&tidy(&picked))
-            };
-            out.push((name, text));
-            i = end;
-            continue;
+            None
+        };
+        let mut i = start + 1;
+        while i < lines.len() && !lines[i].starts_with('=') {
+            if let Some(name) = header(lines[i]) {
+                let mut end = i + 1;
+                while end < lines.len()
+                    && header(lines[end]).is_none()
+                    && !lines[end].starts_with('=')
+                {
+                    end += 1;
+                }
+                let body = &lines[i + 1..end];
+                let mut picked: Vec<&str> = body
+                    .iter()
+                    .copied()
+                    .filter(|l| l.starts_with("E "))
+                    .collect();
+                if let Some(last) = body.iter().rev().find(|l| !l.trim().is_empty()) {
+                    if !picked.contains(last) {
+                        picked.push(last);
+                    }
+                }
+                let text = if picked.is_empty() {
+                    tail(&tidy(body))
+                } else {
+                    head(&tidy(&picked))
+                };
+                out.push((name, text));
+                i = end;
+                continue;
+            }
+            i += 1;
         }
-        i += 1;
+    }
+    if out.is_empty() {
+        for line in lines {
+            let Some(rest) = line.trim_start().strip_prefix("FAILED ") else {
+                continue;
+            };
+            let rest = rest.trim();
+            if rest.is_empty() || rest.starts_with('(') {
+                continue;
+            }
+            let (nodeid, msg) = match rest.split_once(" - ") {
+                Some((n, m)) => (n.trim(), m.trim()),
+                None => (rest, ""),
+            };
+            let base = nodeid.split('[').next().unwrap_or(nodeid);
+            if !nodeid.is_empty() && (nodeid.contains("::") || base.ends_with(".py")) {
+                out.push((nodeid.to_string(), head(msg)));
+            }
+        }
     }
     out
 }
@@ -352,6 +372,15 @@ mod tests {
 
         let py = "=================================== FAILURES ===================================\n__________________________________ test_total __________________________________\n\n    def test_total():\n>       assert total() == 5\nE       assert 4 == 5\nE        +  where 4 = total()\n\ntest_cart.py:4: AssertionError\n=========================== short test summary info ============================\nFAILED test_cart.py::test_total - assert 4 == 5\n";
         assert_eq!(failed_tests(py), vec![("test_total".to_string(), "E       assert 4 == 5\nE        +  where 4 = total()\ntest_cart.py:4: AssertionError".to_string())]);
+
+        let py_tb_no = "ERROR app.db connection refused\nFAILED tests/test_a.py::test_bug - assert 1 == 2\n1 failed in 0.05s\n";
+        assert_eq!(
+            failed_tests(py_tb_no),
+            vec![(
+                "tests/test_a.py::test_bug".to_string(),
+                "assert 1 == 2".to_string()
+            )]
+        );
 
         let go_out = "--- FAIL: TestTotal (0.00s)\n    cart_test.go:9: total() = 4, want 5\nFAIL\nexit status 1\n";
         assert_eq!(

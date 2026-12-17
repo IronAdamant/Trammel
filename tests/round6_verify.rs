@@ -860,3 +860,120 @@ fn pytest_collection_nameerror_and_bare_zero_errors_and_skipped_more_math_and_cl
     trammel::workspace::forget(&wt_dir);
     let _ = fs::remove_dir_all(&base);
 }
+
+#[test]
+fn verify_fix_pytest_tb_no_app_error_log_and_error_only_summary() {
+    let dir = init_repo("p2-vf-pytest");
+    fs::write(dir.join("src/a.rs"), "pub fn a() -> i32 { 2 } // fixed\n").unwrap();
+
+    // 1. Genuine failing pytest -q --tb=no test whose SUT logs `ERROR app.db connection refused`
+    //    must return CAUSAL_VERIFIED, never BASE_BUILD_FAILED.
+    let tb_no_cmd = shell_cmd(
+        "findstr /C:fixed src\\a.rs >nul && (echo 1 passed in 0.05s& exit /b 0) || (echo ERROR app.db connection refused& echo FAILED tests/test_a.py::test_bug - assert 1 == 2& echo 1 failed in 0.05s& exit /b 1)",
+        "if grep -q fixed src/a.rs; then echo '1 passed in 0.05s'; exit 0; else echo 'ERROR app.db connection refused'; echo 'FAILED tests/test_a.py::test_bug - assert 1 == 2'; echo '1 failed in 0.05s'; exit 1; fi",
+    );
+    let r1 = call_tool(
+        "verify_step",
+        obj(vec![
+            ("project_root", Value::string(dir.display().to_string())),
+            ("verify_fix", Value::Bool(true)),
+            ("base_ref", Value::string("HEAD")),
+            ("test_cmd", tb_no_cmd),
+        ]),
+        &dir,
+    )
+    .unwrap();
+    assert_eq!(
+        get(&r1, "success").and_then(as_bool),
+        Some(true),
+        "{}",
+        stable(&r1)
+    );
+    assert_eq!(
+        get(&r1, "verify_fix_status").and_then(as_str),
+        Some("CAUSAL_VERIFIED"),
+        "{}",
+        stable(&r1)
+    );
+    let pre_failed = get(&r1, "pre_fix_phase")
+        .and_then(|p| get(p, "failed_tests"))
+        .and_then(as_array)
+        .unwrap();
+    assert_eq!(
+        get(&pre_failed[0], "name").and_then(as_str),
+        Some("tests/test_a.py::test_bug"),
+        "{}",
+        stable(&r1)
+    );
+
+    // 2. Genuine failing test with p1_failed_count > 0 even when SUT prints "build failed"
+    //    and no individual failed_tests entry is parsed -> still CAUSAL_VERIFIED.
+    let count_only_cmd = shell_cmd(
+        "findstr /C:fixed src\\a.rs >nul && (echo 1 passed in 0.05s& exit /b 0) || (echo simulated build failed message& echo 1 failed in 0.05s& exit /b 1)",
+        "if grep -q fixed src/a.rs; then echo '1 passed in 0.05s'; exit 0; else echo 'simulated build failed message'; echo '1 failed in 0.05s'; exit 1; fi",
+    );
+    let r2 = call_tool(
+        "verify_step",
+        obj(vec![
+            ("project_root", Value::string(dir.display().to_string())),
+            ("verify_fix", Value::Bool(true)),
+            ("base_ref", Value::string("HEAD")),
+            ("test_cmd", count_only_cmd),
+        ]),
+        &dir,
+    )
+    .unwrap();
+    assert_eq!(
+        get(&r2, "success").and_then(as_bool),
+        Some(true),
+        "{}",
+        stable(&r2)
+    );
+    assert_eq!(
+        get(&r2, "verify_fix_status").and_then(as_str),
+        Some("CAUSAL_VERIFIED"),
+        "{}",
+        stable(&r2)
+    );
+
+    // 3. Pytest error-only summary (`=== 1 error in 0.02s ===`, exit 2, no `ERROR ` line)
+    //    must return BASE_BUILD_FAILED, not NON_CAUSAL_TEST_FAIL.
+    let err_summary_cmd = shell_cmd(
+        "findstr /C:fixed src\\a.rs >nul && (echo === 1 passed in 0.05s ===& exit /b 0) || (echo === 1 error in 0.02s ===& exit /b 2)",
+        "if grep -q fixed src/a.rs; then echo '=== 1 passed in 0.05s ==='; exit 0; else echo '=== 1 error in 0.02s ==='; exit 2; fi",
+    );
+    let r3 = call_tool(
+        "verify_step",
+        obj(vec![
+            ("project_root", Value::string(dir.display().to_string())),
+            ("verify_fix", Value::Bool(true)),
+            ("base_ref", Value::string("HEAD")),
+            ("test_cmd", err_summary_cmd),
+        ]),
+        &dir,
+    )
+    .unwrap();
+    assert_eq!(
+        get(&r3, "success").and_then(as_bool),
+        Some(false),
+        "{}",
+        stable(&r3)
+    );
+    assert_eq!(
+        get(&r3, "verify_fix_status").and_then(as_str),
+        Some("BASE_BUILD_FAILED"),
+        "{}",
+        stable(&r3)
+    );
+    assert!(
+        get(&r3, "trace")
+            .and_then(as_str)
+            .unwrap()
+            .contains("the base could not be built"),
+        "{}",
+        stable(&r3)
+    );
+
+    trammel::workspace::forget(&dir);
+    let _ = fs::remove_dir_all(&dir);
+}

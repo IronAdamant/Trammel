@@ -99,7 +99,7 @@ pub fn parse_counts(output: &str) -> Option<TestCounts> {
 }
 
 /// Extract integer right before `keyword` inside a comma/semicolon-separated clause.
-fn count_before(segment: &str, keywords: &[&str]) -> Option<u64> {
+pub(crate) fn count_before(segment: &str, keywords: &[&str]) -> Option<u64> {
     let words: Vec<&str> = segment
         .split(|c: char| !c.is_ascii_alphanumeric())
         .filter(|w| !w.is_empty())
@@ -126,7 +126,7 @@ fn count_after_eq(text: &str, key: &str) -> u64 {
 }
 
 /// True if `s` looks like a runner duration: `0.14s`, `1.23s (0:00:01)`, `0.05 seconds`.
-fn is_duration(s: &str) -> bool {
+pub(crate) fn is_duration(s: &str) -> bool {
     let trimmed = s.trim();
     let head = trimmed.split('(').next().unwrap_or(trimmed).trim();
     let mut parts = head.split_whitespace();
@@ -169,7 +169,7 @@ fn is_number(s: &str) -> bool {
     saw_digit
 }
 
-fn is_pytest_clauses(before_in: &str) -> bool {
+pub(crate) fn is_pytest_clauses(before_in: &str) -> bool {
     const WORDS: &[&str] = &[
         "passed",
         "failed",
@@ -293,7 +293,7 @@ fn counts_pytest(lines: &[&str]) -> Option<TestCounts> {
         (t.starts_with("==") && t.ends_with("=="))
             || t.starts_with("collected ")
             || t.starts_with("FAILED ")
-            || t.starts_with("ERROR ")
+            || crate::verify_fix_checks::is_pytest_error_line(t)
             || t.contains("pytest")
     });
     let mut saw_zero = false;
@@ -637,5 +637,22 @@ mod tests {
         assert!(parse_counts("checked: 0 errors in 12 files\n").is_none());
         assert!(parse_counts("lint finished: 0 errors in 42 modules\n").is_none());
         assert!(parse_counts("all good\n").is_none());
+    }
+
+    #[test]
+    fn pytest_collection_errors_do_not_count_as_failed_tests_and_bare_error_lines_are_ignored() {
+        let c = parse_counts("ERROR test_mod.py\n1 error in 0.02s\n").unwrap();
+        assert_eq!(c.runner, "pytest");
+        assert_eq!((c.executed, c.passed, c.failed, c.skipped), (0, 0, 0, 0));
+
+        let mixed = parse_counts("ERROR test_mod.py\n2 passed, 1 error in 0.05s\n").unwrap();
+        assert_eq!((mixed.executed, mixed.passed, mixed.failed), (2, 2, 0));
+
+        let banner = parse_counts("=== 1 error in 0.02s ===\n").unwrap();
+        assert_eq!((banner.executed, banner.passed, banner.failed), (0, 0, 0));
+
+        assert!(parse_counts("0 errors in 1.2s\n").is_none());
+        assert!(parse_counts("1 error in 1.2s\n").is_none());
+        assert!(parse_counts("ERROR app.db connection refused\n1 error in 1.2s\n").is_none());
     }
 }

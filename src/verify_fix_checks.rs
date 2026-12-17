@@ -47,13 +47,54 @@ pub(crate) fn detect_base_build_error(combined: &str) -> Option<&'static str> {
     {
         return Some(label);
     }
-    if combined.lines().any(|l| {
-        let t = l.trim_start();
-        t.starts_with("ERROR ") && !t.starts_with("ERROR: ")
-    }) {
+    if combined.lines().any(is_pytest_error_line) || is_pytest_error_summary(combined) {
         return Some("pytest collection error");
     }
     None
+}
+
+/// True when `line` is a pytest collection/setup error line or `=== ERRORS ===`
+/// header, never matching generic application logs like `ERROR app.db ...`.
+pub(crate) fn is_pytest_error_line(line: &str) -> bool {
+    let t = line.trim();
+    if t.starts_with("==") && t.ends_with("==") && t.contains(" ERRORS ") {
+        return true;
+    }
+    let Some(rest) = t.strip_prefix("ERROR ") else {
+        return false;
+    };
+    let rest = rest.trim_start();
+    if rest.starts_with("collecting ") || rest.starts_with("at setup of ") {
+        return true;
+    }
+    let target = rest.split_whitespace().next().unwrap_or("");
+    let file_part = target.split("::").next().unwrap_or(target);
+    file_part.ends_with(".py")
+}
+
+/// True when pytest emitted an error summary line (e.g. `=== 1 error in 0.02s ===`)
+/// inside pytest output.
+fn is_pytest_error_summary(combined: &str) -> bool {
+    let lines: Vec<&str> = combined.lines().collect();
+    let has_ctx = lines.iter().any(|l| {
+        let t = l.trim();
+        (t.starts_with("==") && t.ends_with("=="))
+            || t.starts_with("collected ")
+            || t.contains("pytest")
+            || is_pytest_error_line(t)
+    });
+    if !has_ctx {
+        return false;
+    }
+    lines.iter().any(|line| {
+        let body = line.trim().trim_matches('=').trim();
+        let Some((before_in, after_in)) = body.rsplit_once(" in ") else {
+            return false;
+        };
+        crate::testcounts::is_duration(after_in)
+            && crate::testcounts::is_pytest_clauses(before_in)
+            && crate::testcounts::count_before(before_in, &["error", "errors"]).is_some()
+    })
 }
 
 pub(crate) fn all_loader_or_import_errors(failed: &[Value]) -> bool {

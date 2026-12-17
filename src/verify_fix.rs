@@ -171,7 +171,8 @@ pub fn run(req: &VerifyFixRequest) -> Result<Value, Refusal> {
     }
 
     let build_only = p1_build_err.is_some()
-        && (p1_failed_tests.is_empty() || all_loader_or_import_errors(p1_failed_tests));
+        && ((p1_failed_count == 0 && p1_failed_tests.is_empty())
+            || all_loader_or_import_errors(p1_failed_tests));
     let no_failing_test = p1_failed_count == 0 && p1_failed_tests.is_empty();
     if build_only || no_failing_test {
         let detail = match p1_build_err {

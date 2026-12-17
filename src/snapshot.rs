@@ -108,6 +108,18 @@ pub fn normalize_scope(files: &[String]) -> Result<Vec<String>, Failure> {
     Ok(out)
 }
 
+#[cfg(windows)]
+pub(crate) fn is_symlink_or_reparse(meta: &fs::Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+    meta.file_type().is_symlink() || (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0
+}
+
+#[cfg(not(windows))]
+pub(crate) fn is_symlink_or_reparse(meta: &fs::Metadata) -> bool {
+    meta.file_type().is_symlink()
+}
+
 pub(crate) fn has_symlink_parent(root: &Path, rel: &str) -> bool {
     let parts: Vec<&str> = rel.split('/').collect();
     if parts.len() <= 1 {
@@ -117,7 +129,7 @@ pub(crate) fn has_symlink_parent(root: &Path, rel: &str) -> bool {
     for seg in &parts[..parts.len() - 1] {
         cur.push(seg);
         if fs::symlink_metadata(&cur)
-            .map(|m| m.file_type().is_symlink())
+            .map(|m| is_symlink_or_reparse(&m))
             .unwrap_or(false)
         {
             return true;
@@ -182,7 +194,7 @@ pub fn take_start_snapshot(
                     "Check file permissions in project_root",
                 ));
             }
-            Ok(meta) if meta.file_type().is_symlink() => SnapshotEntry {
+            Ok(meta) if is_symlink_or_reparse(&meta) => SnapshotEntry {
                 path: rel.clone(),
                 kind: "symlink".into(),
                 sha256: None,
