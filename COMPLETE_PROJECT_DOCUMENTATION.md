@@ -187,7 +187,9 @@ The Python package and its tooling left this repository in 4.0.0. Nothing here b
 | `src/export.rs` | trammel.plan JSON |
 | `src/goal.rs` | Goal text fingerprints and hints |
 | `src/harness.rs` | Isolated verify: copy, preflight, test command |
-| `src/hash.rs` | SHA-256 |
+| `src/hash.rs` | SHA-256 (delegated to `src/velum/crypto.rs`) and MD5 |
+| `src/velum/mod.rs` | Subset module root for embedded Velum core (`crypto`) |
+| `src/velum/crypto.rs` | Verbatim embedded Velum `crypto.rs` (SHA-256, hex) |
 | `src/implicit.rs` | Naming, shared-state, and co-occurrence edges |
 | `src/json.rs` | Std-only JSON parser |
 | `src/lang/analyze.rs` | Language detection and project analysis |
@@ -302,6 +304,7 @@ The Python package and its tooling left this repository in 4.0.0. Nothing here b
 | `tests/rollback.rs` | Safe byte-snapshot rollback tests (dirty files, untracked files, staged index, single-use snapshots, no git working-tree writes) |
 | `tests/round6_verify.rs` | Skipped test handling, non-runner output, `verify_fix` base build-error rejection, zero-setup linked-worktree verify with `verified_line`, stagnation halt, plain words |
 | `tests/section2_evolution.rs` | End-to-end tests for capsules/rollback, seam defects, `verify_fix`, test counts, `tool_ledger`, trajectories, read-side non-creation, git locks, and doc parity |
+| `tests/velum_copy.rs` | Verifies verbatim `src/velum/crypto.rs` against its pinned Velum SHA-256 digest |
 | `schemas/record_attempt.schema.json` | Result schema for record_attempt |
 | `schemas/rollback_step.schema.json` | Result schema for rollback_step |
 | `schemas/emit_seam_defect.schema.json` | Result schema for emit_seam_defect |

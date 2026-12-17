@@ -46,6 +46,8 @@ pub mod testfail;
 pub mod testskip;
 pub mod tools;
 pub mod topo;
+#[allow(clippy::chunks_exact_to_as_chunks, clippy::manual_is_multiple_of)]
+pub mod velum;
 pub mod verify_fix;
 pub mod verify_fix_checks;
 pub mod walk;
