@@ -635,23 +635,32 @@ fn a_restored_file_keeps_the_mode_it_had_at_the_start() {
 /// absent at the start.
 #[test]
 fn the_rollback_code_never_asks_git_to_write_the_working_tree() {
-    let text = fs::read_to_string(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/capsule.rs"))
-        .unwrap();
-    let code = text.split("#[cfg(test)]").next().unwrap();
-    for banned in [
-        "\"restore\"",
-        "\"checkout\"",
-        "\"reset\"",
-        "\"clean\"",
-        "\"stash\"",
-        "\"rm\"",
-        "--source=HEAD",
-        "remove_dir",
+    let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    for rel in [
+        "src/capsule.rs",
+        "src/attempt_tools.rs",
+        "src/attempt_fail.rs",
+        "src/snapshot.rs",
+        "src/snapshot_git.rs",
+        "src/snapshot_rollback.rs",
     ] {
-        let hits: Vec<&str> = code
-            .lines()
-            .filter(|l| !l.trim_start().starts_with("//") && l.contains(banned))
-            .collect();
-        assert!(hits.is_empty(), "src/capsule.rs uses {banned}: {hits:?}");
+        let text = fs::read_to_string(manifest.join(rel)).unwrap();
+        let code = text.split("#[cfg(test)]").next().unwrap();
+        for banned in [
+            "\"restore\"",
+            "\"checkout\"",
+            "\"reset\"",
+            "\"clean\"",
+            "\"stash\"",
+            "\"rm\"",
+            "--source=HEAD",
+            "remove_dir",
+        ] {
+            let hits: Vec<&str> = code
+                .lines()
+                .filter(|l| !l.trim_start().starts_with("//") && l.contains(banned))
+                .collect();
+            assert!(hits.is_empty(), "{rel} uses {banned}: {hits:?}");
+        }
     }
 }

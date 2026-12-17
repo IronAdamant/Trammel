@@ -413,21 +413,25 @@ fn run(ready: Ready, request: &VerifyRequest) -> Value {
     if let Some(counts) = test_counts {
         if counts.skipped > 0 {
             crate::canon::insert(&mut out, "skipped", Value::Int(counts.skipped as i64));
-            if !skipped_names.is_empty() {
+            let shown = if !skipped_names.is_empty() {
                 let listed: Vec<Value> = skipped_names
                     .iter()
                     .take(crate::testfail::MAX_SKIPPED_TESTS)
                     .cloned()
                     .map(Value::String)
                     .collect();
+                let n = listed.len() as u64;
                 crate::canon::insert(&mut out, "skipped_tests", Value::Array(listed));
-            }
+                n
+            } else {
+                0
+            };
             let total_skipped = counts.skipped.max(skipped_names.len() as u64);
-            if total_skipped > crate::testfail::MAX_SKIPPED_TESTS as u64 {
+            if shown > 0 && total_skipped > shown {
                 crate::canon::insert(
                     &mut out,
                     "skipped_more",
-                    Value::Int((total_skipped - crate::testfail::MAX_SKIPPED_TESTS as u64) as i64),
+                    Value::Int((total_skipped - shown) as i64),
                 );
             }
         }

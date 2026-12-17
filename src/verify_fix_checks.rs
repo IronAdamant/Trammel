@@ -40,10 +40,20 @@ pub(crate) fn detect_base_build_error(combined: &str) -> Option<&'static str> {
         ("compilation failed", "compilation failed"),
         ("build failed", "build failed"),
     ];
-    PATTERNS
+    if let Some(label) = PATTERNS
         .iter()
         .find(|(needle, _)| lower.contains(needle))
         .map(|(_, label)| *label)
+    {
+        return Some(label);
+    }
+    if combined.lines().any(|l| {
+        let t = l.trim_start();
+        t.starts_with("ERROR ") && !t.starts_with("ERROR: ")
+    }) {
+        return Some("pytest collection error");
+    }
+    None
 }
 
 pub(crate) fn all_loader_or_import_errors(failed: &[Value]) -> bool {

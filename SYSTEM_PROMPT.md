@@ -124,7 +124,7 @@ Use `trammel: tools <groups>` instead to keep only what you name (plus `core`). 
 | `estimate` | language, scope | Count the source files a plan would analyze, to decide whether to pass scope first. |
 | `explore` | expand_repo, files, focus_globs, focus_keywords, **goal**, language, max_files, max_steps, num_beams, relevant_only, scope, strict_greenfield, summary_only, suppress_creation_hints | Plan a change and return num_beams alternative step orderings (bottom_up, top_down, ...). Read-only. |
 | `failure_history` | file_path, limit | Past failures and their fixes, optionally for one file. Check before editing a file that failed before. |
-| `history` | **plan_id** | Beam outcomes recorded for a plan by the goal command (`trammel GOAL`) or migrated from 3.x: variant, steps completed, success, failure reason. |
+| `history` | **plan_id** | Beam outcomes recorded for a plan by the goal command (`trammel GOAL`): variant, steps completed, success, failure reason. |
 | `list_plans` | status | List saved plans newest first (id, goal, status, step counts, times), optionally by status. |
 | `list_recipes` | limit | List saved recipes, most recently updated first. |
 | `list_strategies` | none | List the nine built-in beam strategies explore can use. |

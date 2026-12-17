@@ -36,7 +36,7 @@ Trammel gives AI coding assistants a disciplined workflow for planning, proving,
 4. **Preventing cross-team contract breaks:** When a later stage discovers a mismatch in a shared interface contract, `emit_seam_defect` cleanly reopens the upstream step once and escalates cleanly if the same seam breaks twice.
 
 ### Key benefits
-- **Honest test proof:** Refuses zero-test or skipped-test "passes", proves bug fixes causally, and caches exact-tree receipts.
+- **Honest test proof:** Refuses zero-test "passes", reports skipped tests clearly (passing by default, or failing under `strict_skips: true` / `--strict-skips`), proves bug fixes causally, and caches exact-tree receipts.
 - **Safe by design:** Never runs destructive whole-repo resets; read-only calls leave untouched repositories completely clean with zero `.trammel/` files created.
 - **Zero supply-chain risk:** One self-contained Rust executable with zero third-party dependencies and zero network access.
 - **15 languages supported:** Python, TypeScript, JavaScript, Go, Rust, C/C++, Java/Kotlin, C#, Ruby, PHP, Swift, Dart, and Zig.
@@ -150,7 +150,7 @@ trammel: disable locks, notes
 | `notes` | Handoff notes on a plan | Single session, or handoffs go via Wikifier/CoordinationHub. |
 | `maintenance` | Pruning old plans/recipes, usage counts | Almost always; enable to clean a long-lived store. |
 
-`tools/list` sizes: default 17,554 bytes; `TRAMMEL_MCP_SURFACE=all` 31,405 (minus `locks` 29,343, minus `notes` 30,502, minus both 28,440); `TRAMMEL_TOOLS=core` 8,114; behind Mem-Harness with standard switches 16,503.
+`tools/list` golden envelope sizes: default primary 20,665 bytes (`tests/goldens/mcp_default_primary.jsonl`); `TRAMMEL_MCP_SURFACE=all` 41,166 bytes (`tests/goldens/mcp_default_all.jsonl`).
 
 ### Key capabilities
 

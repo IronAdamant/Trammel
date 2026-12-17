@@ -160,6 +160,9 @@ pub fn call(
                 None
             }
         } else {
+            if !Store::exists(&store_path) {
+                crate::gitref::ensure_store_excluded(&root, &store_path);
+            }
             Some(Store::open(&store_path).map_err(|e| {
                 Failure::new("store", e, "Check that the store directory is writable")
             })?)
@@ -1738,23 +1741,28 @@ fn settle(
     };
     match held {
         Some(store) => work(store, reply),
-        None => match Store::open(store_path) {
-            Ok(mut store) => {
-                work(&mut store, reply);
-                if let Err(err) = store.save() {
-                    crate::canon::insert(
-                        reply,
-                        "record_error",
-                        Value::string(format!("the outcome was not stored: {err}")),
-                    );
-                }
+        None => {
+            if !Store::exists(store_path) {
+                crate::gitref::ensure_store_excluded(&request.root, store_path);
             }
-            Err(err) => crate::canon::insert(
-                reply,
-                "record_error",
-                Value::string(format!("the outcome was not stored: {err}")),
-            ),
-        },
+            match Store::open(store_path) {
+                Ok(mut store) => {
+                    work(&mut store, reply);
+                    if let Err(err) = store.save() {
+                        crate::canon::insert(
+                            reply,
+                            "record_error",
+                            Value::string(format!("the outcome was not stored: {err}")),
+                        );
+                    }
+                }
+                Err(err) => crate::canon::insert(
+                    reply,
+                    "record_error",
+                    Value::string(format!("the outcome was not stored: {err}")),
+                ),
+            }
+        }
     }
 }
 

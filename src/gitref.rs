@@ -100,6 +100,53 @@ pub fn worktree_state(root: &Path) -> WorktreeState {
     }
 }
 
+/// When a store directory sits inside a git worktree (e.g. `<root>/.trammel`),
+/// add it to the repository's local `info/exclude` (shared across linked
+/// worktrees) so auto-creating the store leaves `git status` clean.
+pub fn ensure_store_excluded(root: &Path, store_path: &Path) {
+    let Ok(rel) = store_path.strip_prefix(root) else {
+        return;
+    };
+    let rel = crate::walk::to_slash(rel).trim_matches('/').to_string();
+    if rel.is_empty() {
+        return;
+    }
+    let Ok(out) = git(root)
+        .args(["rev-parse", "--git-path", "info/exclude"])
+        .stderr(Stdio::null())
+        .output()
+    else {
+        return;
+    };
+    if !out.status.success() {
+        return;
+    }
+    let raw = text(&out);
+    if raw.is_empty() {
+        return;
+    }
+    let pb = PathBuf::from(&raw);
+    let exclude = if pb.is_absolute() { pb } else { root.join(pb) };
+    let entry = format!("{rel}/");
+    let existing = std::fs::read_to_string(&exclude).unwrap_or_default();
+    if existing.lines().any(|l| {
+        let t = l.trim().trim_start_matches('/');
+        t == rel || t == entry
+    }) {
+        return;
+    }
+    if let Some(parent) = exclude.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let mut updated = existing;
+    if !updated.is_empty() && !updated.ends_with('\n') {
+        updated.push('\n');
+    }
+    updated.push_str(&entry);
+    updated.push('\n');
+    let _ = std::fs::write(&exclude, updated);
+}
+
 fn text(out: &std::process::Output) -> String {
     String::from_utf8_lossy(&out.stdout).trim().to_string()
 }

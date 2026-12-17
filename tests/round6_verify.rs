@@ -679,3 +679,184 @@ fn stagnation_halts_next_start_until_progress_checks_are_true_and_descriptions_u
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn pytest_collection_nameerror_and_bare_zero_errors_and_skipped_more_math_and_clean_worktree() {
+    // 1. pytest -q collection NameError on base must report BASE_BUILD_FAILED, never CAUSAL_VERIFIED.
+    let dir = init_repo("p1-pytest-coll");
+    fs::write(dir.join("src/a.rs"), "pub fn a() -> i32 { 2 } // fixed\n").unwrap();
+    let py_coll = shell_cmd(
+        "findstr /C:fixed src\\a.rs >nul && (echo 1 passed in 0.05s& exit /b 0) || (echo ERROR test_mod.py - NameError: name 'foo' is not defined& echo 1 error in 0.02s& exit /b 2)",
+        "if grep -q fixed src/a.rs; then echo '1 passed in 0.05s'; exit 0; else echo \"ERROR test_mod.py - NameError: name 'foo' is not defined\"; echo '1 error in 0.02s'; exit 2; fi",
+    );
+    let vf = call_tool(
+        "verify_step",
+        obj(vec![
+            ("project_root", Value::string(dir.display().to_string())),
+            ("verify_fix", Value::Bool(true)),
+            ("base_ref", Value::string("HEAD")),
+            ("test_cmd", py_coll),
+        ]),
+        &dir,
+    )
+    .unwrap();
+    assert_eq!(
+        get(&vf, "success").and_then(as_bool),
+        Some(false),
+        "{}",
+        stable(&vf)
+    );
+    assert_eq!(
+        get(&vf, "verify_fix_status").and_then(as_str),
+        Some("BASE_BUILD_FAILED"),
+        "{}",
+        stable(&vf)
+    );
+    assert!(
+        get(&vf, "trace")
+            .and_then(as_str)
+            .unwrap()
+            .contains("the base could not be built"),
+        "{}",
+        stable(&vf)
+    );
+
+    // 2. Generic "0 errors in 1.2s" (exit 0) is NOT misread as pytest.
+    let bare_zero = shell_cmd(
+        "echo 0 errors in 1.2s& exit /b 0",
+        "echo '0 errors in 1.2s'; exit 0",
+    );
+    let ok = call_tool(
+        "verify_step",
+        obj(vec![
+            ("project_root", Value::string(dir.display().to_string())),
+            ("ref", Value::string("HEAD")),
+            ("test_cmd", bare_zero),
+        ]),
+        &dir,
+    )
+    .unwrap();
+    assert_eq!(
+        get(&ok, "success").and_then(as_bool),
+        Some(true),
+        "{}",
+        stable(&ok)
+    );
+    assert!(get(&ok, "test_counts").is_none(), "{}", stable(&ok));
+    assert_eq!(
+        get(&ok, "test_counts_note").and_then(as_str),
+        Some("no test counts recognised")
+    );
+
+    // 3. skipped_more: 15 skipped with 0 names omits skipped_tests & skipped_more;
+    //    15 skipped with 3 names emits skipped_more: 12.
+    let no_names = shell_cmd(
+        "echo === 2 passed, 15 skipped in 0.10s ===& exit /b 0",
+        "echo '=== 2 passed, 15 skipped in 0.10s ==='; exit 0",
+    );
+    let r_no = call_tool(
+        "verify_step",
+        obj(vec![
+            ("project_root", Value::string(dir.display().to_string())),
+            ("ref", Value::string("HEAD")),
+            ("test_cmd", no_names),
+        ]),
+        &dir,
+    )
+    .unwrap();
+    assert_eq!(
+        get(&r_no, "success").and_then(as_bool),
+        Some(true),
+        "{}",
+        stable(&r_no)
+    );
+    assert_eq!(get(&r_no, "skipped").and_then(as_i64), Some(15));
+    assert!(get(&r_no, "skipped_tests").is_none(), "{}", stable(&r_no));
+    assert!(get(&r_no, "skipped_more").is_none(), "{}", stable(&r_no));
+
+    let three_names = shell_cmd(
+        "echo tests/a.py::t1 SKIPPED& echo tests/a.py::t2 SKIPPED& echo tests/a.py::t3 SKIPPED& echo === 2 passed, 15 skipped in 0.10s ===& exit /b 0",
+        "echo 'tests/a.py::t1 SKIPPED'; echo 'tests/a.py::t2 SKIPPED'; echo 'tests/a.py::t3 SKIPPED'; echo '=== 2 passed, 15 skipped in 0.10s ==='; exit 0",
+    );
+    let r_three = call_tool(
+        "verify_step",
+        obj(vec![
+            ("project_root", Value::string(dir.display().to_string())),
+            ("ref", Value::string("HEAD")),
+            ("test_cmd", three_names),
+        ]),
+        &dir,
+    )
+    .unwrap();
+    assert_eq!(get(&r_three, "skipped").and_then(as_i64), Some(15));
+    assert_eq!(
+        get(&r_three, "skipped_tests")
+            .and_then(as_array)
+            .unwrap()
+            .len(),
+        3
+    );
+    assert_eq!(
+        get(&r_three, "skipped_more").and_then(as_i64),
+        Some(12),
+        "{}",
+        stable(&r_three)
+    );
+
+    trammel::workspace::forget(&dir);
+    let _ = fs::remove_dir_all(&dir);
+
+    // 4. Cold linked worktree WITHOUT .trammel/ in .gitignore stays clean in git status!
+    let base = scratch("p1-clean-wt");
+    let main_repo = base.join("main");
+    let wt_dir = base.join("wt");
+    fs::create_dir_all(main_repo.join("src")).unwrap();
+    git(&main_repo, &["init", "-q"]);
+    git(&main_repo, &["config", "core.autocrlf", "false"]);
+    fs::write(main_repo.join("src/lib.rs"), "pub fn v() -> i32 { 1 }\n").unwrap();
+    git(&main_repo, &["add", "."]);
+    git(&main_repo, &["commit", "-q", "-m", "main"]);
+    git(
+        &main_repo,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "feat",
+            wt_dir.to_str().unwrap(),
+        ],
+    );
+    assert!(!wt_dir.join(".gitignore").exists());
+
+    let pass_cmd = shell_cmd(
+        "echo running 1 test& echo test ok ... ok& echo test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured& exit /b 0",
+        "echo 'running 1 test'; echo 'test ok ... ok'; echo 'test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured'; exit 0",
+    );
+    let res = call_tool(
+        "verify_step",
+        obj(vec![
+            ("worktree_root", Value::string(wt_dir.display().to_string())),
+            ("ref", Value::string("HEAD")),
+            ("test_cmd", pass_cmd),
+        ]),
+        &main_repo,
+    )
+    .unwrap();
+    assert_eq!(
+        get(&res, "success").and_then(as_bool),
+        Some(true),
+        "{}",
+        stable(&res)
+    );
+    assert!(wt_dir.join(".trammel/store").is_file());
+    assert_eq!(
+        git(&wt_dir, &["status", "--porcelain=v1"]),
+        "",
+        "zero-setup verify_step must leave git status clean via info/exclude"
+    );
+    assert_eq!(git(&main_repo, &["status", "--porcelain=v1"]), "");
+
+    trammel::workspace::forget(&wt_dir);
+    let _ = fs::remove_dir_all(&base);
+}

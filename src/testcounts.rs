@@ -26,6 +26,16 @@ pub struct TestCounts {
 }
 
 impl TestCounts {
+    fn zero(runner: &'static str) -> Self {
+        Self {
+            runner,
+            executed: 0,
+            passed: 0,
+            failed: 0,
+            skipped: 0,
+        }
+    }
+
     pub fn value(&self) -> Value {
         canon::obj(vec![
             ("runner", Value::string(self.runner)),
@@ -177,15 +187,12 @@ fn is_pytest_clauses(before_in: &str) -> bool {
     ];
     let mut any = false;
     for raw in before_in.split(',') {
-        let clause = raw.trim();
-        if clause.is_empty() {
-            return false;
-        }
-        let mut parts = clause.split_whitespace();
-        let Some(num) = parts.next() else {
+        let mut parts = raw.split_whitespace();
+        let Some(num) = parts.next().and_then(|n| n.parse::<u64>().ok()) else {
             return false;
         };
-        if !num.chars().all(|c| c.is_ascii_digit()) {
+        // Pytest omits zero counts from summary lines (0 tests prints "no tests ran").
+        if num == 0 {
             return false;
         }
         let Some(word) = parts.next() else {
@@ -231,13 +238,7 @@ fn counts_libtest(lines: &[&str]) -> Option<TestCounts> {
         });
     }
     if saw_running_zero {
-        return Some(TestCounts {
-            runner: "cargo",
-            executed: 0,
-            passed: 0,
-            failed: 0,
-            skipped: 0,
-        });
+        return Some(TestCounts::zero("cargo"));
     }
     None
 }
@@ -287,19 +288,26 @@ fn counts_unittest(lines: &[&str]) -> Option<TestCounts> {
 }
 
 fn counts_pytest(lines: &[&str]) -> Option<TestCounts> {
+    let has_ctx = lines.iter().any(|l| {
+        let t = l.trim();
+        (t.starts_with("==") && t.ends_with("=="))
+            || t.starts_with("collected ")
+            || t.starts_with("FAILED ")
+            || t.starts_with("ERROR ")
+            || t.contains("pytest")
+    });
     let mut saw_zero = false;
     let mut best: Option<TestCounts> = None;
     for line in lines {
         let t = line.trim();
         let body = t.trim_matches('=').trim();
         let lower = body.to_ascii_lowercase();
-        if lower.contains("collected 0 items") {
+        if lower.contains("collected 0 items")
+            || lower
+                .strip_prefix("no tests ran in ")
+                .is_some_and(is_duration)
+        {
             saw_zero = true;
-        }
-        if let Some(after_no) = lower.strip_prefix("no tests ran in ") {
-            if is_duration(after_no) {
-                saw_zero = true;
-            }
         }
         let Some((before_in, after_in)) = body.rsplit_once(" in ") else {
             continue;
@@ -311,9 +319,12 @@ fn counts_pytest(lines: &[&str]) -> Option<TestCounts> {
         let f = count_before(before_in, &["failed"]);
         let e = count_before(before_in, &["error", "errors"]);
         let s = count_before(before_in, &["skipped"]);
+        if p.is_none() && f.is_none() && s.is_none() && !(e.is_some() && has_ctx) {
+            continue;
+        }
         if p.is_some() || f.is_some() || e.is_some() || s.is_some() {
             let passed = p.unwrap_or(0);
-            let failed = f.unwrap_or(0) + e.unwrap_or(0);
+            let failed = f.unwrap_or(0);
             let skipped = s.unwrap_or(0);
             best = Some(TestCounts {
                 runner: "pytest",
@@ -328,13 +339,7 @@ fn counts_pytest(lines: &[&str]) -> Option<TestCounts> {
         return best;
     }
     if saw_zero {
-        return Some(TestCounts {
-            runner: "pytest",
-            executed: 0,
-            passed: 0,
-            failed: 0,
-            skipped: 0,
-        });
+        return Some(TestCounts::zero("pytest"));
     }
     None
 }
@@ -390,13 +395,7 @@ fn counts_go(lines: &[&str]) -> Option<TestCounts> {
         });
     }
     if saw_no_tests {
-        return Some(TestCounts {
-            runner: "go",
-            executed: 0,
-            passed: 0,
-            failed: 0,
-            skipped: 0,
-        });
+        return Some(TestCounts::zero("go"));
     }
     None
 }
@@ -435,13 +434,7 @@ fn counts_jest(lines: &[&str]) -> Option<TestCounts> {
         return best;
     }
     if saw_zero {
-        return Some(TestCounts {
-            runner: "jest",
-            executed: 0,
-            passed: 0,
-            failed: 0,
-            skipped: 0,
-        });
+        return Some(TestCounts::zero("jest"));
     }
     None
 }
