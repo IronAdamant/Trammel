@@ -17,14 +17,66 @@ use std::collections::BTreeSet;
 
 /// `(group, tools)`. The first group is `core`.
 pub const GROUPS: &[(&str, &[&str])] = &[
-    ("core", &["start_plan", "decompose", "get_plan", "resume", "complete_plan", "status"]),
-    ("plan", &["explore", "list_plans", "update_plan_status", "merge_plans", "export_plan", "record_steps", "history", "estimate", "list_strategies", "emit_seam_defect"]),
-    ("verify", &["verify_step", "verify_plan", "job_status", "cancel_job", "find_receipt", "record_attempt", "rollback_step"]),
+    (
+        "core",
+        &[
+            "start_plan",
+            "decompose",
+            "get_plan",
+            "resume",
+            "complete_plan",
+            "status",
+        ],
+    ),
+    (
+        "plan",
+        &[
+            "explore",
+            "list_plans",
+            "update_plan_status",
+            "merge_plans",
+            "export_plan",
+            "record_steps",
+            "history",
+            "estimate",
+            "list_strategies",
+            "emit_seam_defect",
+        ],
+    ),
+    (
+        "verify",
+        &[
+            "verify_step",
+            "verify_plan",
+            "job_status",
+            "cancel_job",
+            "find_receipt",
+            "record_attempt",
+            "rollback_step",
+        ],
+    ),
     ("recipes", &["save_recipe", "get_recipe", "list_recipes"]),
-    ("constraints", &["add_constraint", "get_constraints", "deactivate_constraint", "resolve_failure", "failure_history"]),
+    (
+        "constraints",
+        &[
+            "add_constraint",
+            "get_constraints",
+            "deactivate_constraint",
+            "resolve_failure",
+            "failure_history",
+        ],
+    ),
     ("locks", &["claim_step", "release_step", "available_steps"]),
     ("notes", &["add_note"]),
-    ("maintenance", &["prune_recipes", "prune_plans", "validate_recipes", "usage_stats"]),
+    (
+        "maintenance",
+        &[
+            "prune_recipes",
+            "prune_plans",
+            "validate_recipes",
+            "usage_stats",
+        ],
+    ),
 ];
 
 pub const CORE: &str = "core";
@@ -33,7 +85,10 @@ pub const CORE: &str = "core";
 pub const BLOCK_NAME: &str = "trammel";
 
 pub fn group_of(tool: &str) -> Option<&'static str> {
-    GROUPS.iter().find(|(_, tools)| tools.contains(&tool)).map(|(group, _)| *group)
+    GROUPS
+        .iter()
+        .find(|(_, tools)| tools.contains(&tool))
+        .map(|(group, _)| *group)
 }
 
 /// Where a key's value came from.
@@ -81,21 +136,31 @@ pub fn agent_lines(markdown: &str) -> AgentLines {
                 if let Some((ch, len, info)) = fence_of(trimmed) {
                     let ours = info == "agent-tools";
                     open = Some((ch, len, ours));
-                    if ours { out.block = true; }
+                    if ours {
+                        out.block = true;
+                    }
                 }
             }
             Some((ch, len, ours)) => {
                 if let Some((c, l, info)) = fence_of(trimmed) {
                     if c == ch && l >= len && info.is_empty() {
-                        if ours { break; }
+                        if ours {
+                            break;
+                        }
                         open = None;
                         continue;
                     }
                 }
-                if !ours { continue; }
+                if !ours {
+                    continue;
+                }
                 let content = trimmed.split('#').next().unwrap_or("").trim();
-                let Some((tool, rest)) = content.split_once(':') else { continue };
-                if tool.trim().to_ascii_lowercase() != BLOCK_NAME { continue; }
+                let Some((tool, rest)) = content.split_once(':') else {
+                    continue;
+                };
+                if tool.trim().to_ascii_lowercase() != BLOCK_NAME {
+                    continue;
+                }
                 let rest = rest.trim();
                 let (key, list) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
                 match key.to_ascii_lowercase().as_str() {
@@ -135,8 +200,15 @@ impl Switches {
     /// Combine the env vars with the AGENTS.md lines, per key: a set env var
     /// wins over the file's line for the same key. Env errors are returned
     /// (the caller exits 2); file errors become warnings.
-    pub fn resolve(env_tools: Option<&str>, env_disable: Option<&str>, file: &AgentLines) -> Result<Switches, String> {
-        let mut s = Switches { block: file.block, ..Switches::default() };
+    pub fn resolve(
+        env_tools: Option<&str>,
+        env_disable: Option<&str>,
+        file: &AgentLines,
+    ) -> Result<Switches, String> {
+        let mut s = Switches {
+            block: file.block,
+            ..Switches::default()
+        };
         let env_tools = env_tools.filter(|v| !v.trim().is_empty());
         let env_disable = env_disable.filter(|v| !v.trim().is_empty());
 
@@ -161,7 +233,11 @@ impl Switches {
         } else {
             for line in &file.disable {
                 match hide(line) {
-                    Ok(hits) => for (tool, token) in hits { s.add_disabled(tool, token, Source::File) },
+                    Ok(hits) => {
+                        for (tool, token) in hits {
+                            s.add_disabled(tool, token, Source::File)
+                        }
+                    }
                     Err(p) => s.warnings.push(file_warning(p)),
                 }
             }
@@ -178,7 +254,10 @@ impl Switches {
     /// True when anything shapes the surface or should be reported: an env
     /// var, an `agent-tools` block, or a warning about one.
     pub fn active(&self) -> bool {
-        self.selected.is_some() || !self.disabled.is_empty() || self.block || !self.warnings.is_empty()
+        self.selected.is_some()
+            || !self.disabled.is_empty()
+            || self.block
+            || !self.warnings.is_empty()
     }
 
     fn off(&self, tool: &str) -> Option<Off> {
@@ -194,8 +273,12 @@ impl Switches {
     /// Whether `tools/list` shows `tool`. `default_listed` is the answer
     /// without these switches (the `TRAMMEL_MCP_SURFACE` listing).
     pub fn listed(&self, tool: &str, default_listed: bool) -> bool {
-        if self.off(tool).is_some() { return false; }
-        if self.selected.is_some() { return true; }
+        if self.off(tool).is_some() {
+            return false;
+        }
+        if self.selected.is_some() {
+            return true;
+        }
         default_listed
     }
 
@@ -213,7 +296,9 @@ impl Switches {
 
     /// One line naming the groups on and off, and how an agent changes them.
     pub fn summary(&self) -> Option<String> {
-        if !self.active() { return None; }
+        if !self.active() {
+            return None;
+        }
         let (mut on, mut off) = (Vec::new(), Vec::new());
         for (group, tools) in GROUPS {
             let live = tools.iter().filter(|t| self.off(t).is_none()).count();
@@ -223,7 +308,11 @@ impl Switches {
                 n => on.push(format!("{group} ({n} of {})", tools.len())),
             }
         }
-        let off = if off.is_empty() { String::new() } else { format!("; off: {}", off.join(", ")) };
+        let off = if off.is_empty() {
+            String::new()
+        } else {
+            format!("; off: {}", off.join(", "))
+        };
         Some(format!("Tool groups on: {}{off}. Change them in AGENTS.md with an agent-tools line such as \"{BLOCK_NAME}: disable locks, notes\".", on.join(", ")))
     }
 
@@ -242,12 +331,17 @@ impl Switches {
     /// The tools `tools/list` shows for a surface, to tell when a file change
     /// changed the listing.
     pub fn listing(&self, surface_all: bool) -> Vec<&'static str> {
-        all_tools().filter(|t| self.listed(t, surface_all || crate::tools::PRIMARY.contains(t))).collect()
+        all_tools()
+            .filter(|t| self.listed(t, surface_all || crate::tools::PRIMARY.contains(t)))
+            .collect()
     }
 }
 
 fn tokens(raw: &str) -> Vec<String> {
-    raw.split(|c: char| c == ',' || c.is_whitespace()).map(|t| t.trim().to_ascii_lowercase()).filter(|t| !t.is_empty()).collect()
+    raw.split(|c: char| c == ',' || c.is_whitespace())
+        .map(|t| t.trim().to_ascii_lowercase())
+        .filter(|t| !t.is_empty())
+        .collect()
 }
 
 fn core_tools() -> impl Iterator<Item = &'static str> {
@@ -292,7 +386,11 @@ fn hide(raw: &str) -> Result<Vec<(&'static str, String)>, Problem> {
 }
 
 fn group_names() -> String {
-    GROUPS.iter().map(|(g, _)| *g).collect::<Vec<_>>().join(", ")
+    GROUPS
+        .iter()
+        .map(|(g, _)| *g)
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 fn env_error(var: &str, problem: Problem) -> String {
@@ -301,7 +399,9 @@ fn env_error(var: &str, problem: Problem) -> String {
     let known = format!("groups: {}; tools: {}", group_names(), tools.join(", "));
     match problem {
         Problem::Unknown(token) => format!("{var}: unknown group \"{token}\"; {known}"),
-        Problem::Core(token) => format!("{var}: \"{token}\" is in group \"core\", which is always on; {known}"),
+        Problem::Core(token) => {
+            format!("{var}: \"{token}\" is in group \"core\", which is always on; {known}")
+        }
     }
 }
 
@@ -320,7 +420,11 @@ mod tests {
     fn every_tool_is_in_exactly_one_group() {
         let mut grouped: Vec<&str> = all_tools().collect();
         grouped.sort();
-        assert_eq!(grouped, crate::tools::all_names(), "groups must cover every tool once");
+        assert_eq!(
+            grouped,
+            crate::tools::all_names(),
+            "groups must cover every tool once"
+        );
         assert_eq!(GROUPS[0].0, CORE);
         assert_eq!(group_of("claim_step"), Some("locks"));
         assert_eq!(group_of("add_note"), Some("notes"));
@@ -341,14 +445,26 @@ mod tests {
     #[test]
     fn names_are_case_and_space_blind_and_errors_name_the_variable() {
         let s = Switches::parse(Some(" Locks , VERIFY_step "), Some("RELEASE_STEP")).unwrap();
-        assert!(s.listed("claim_step", false) && s.listed("verify_step", false) && s.listed("status", false));
+        assert!(
+            s.listed("claim_step", false)
+                && s.listed("verify_step", false)
+                && s.listed("status", false)
+        );
         assert!(!s.listed("release_step", false) && !s.listed("get_recipe", true));
         let err = Switches::parse(None, Some("lokcs")).unwrap_err();
         assert!(err.starts_with("TRAMMEL_DISABLE: unknown group \"lokcs\"; groups: core, plan, verify, recipes, constraints, locks, notes, maintenance; tools: add_constraint, "), "{err}");
-        assert!(Switches::parse(Some("everything"), None).unwrap_err().starts_with("TRAMMEL_TOOLS: unknown group \"everything\""));
-        assert!(Switches::parse(None, Some("core")).unwrap_err().contains("always on"));
-        assert!(Switches::parse(None, Some("status")).unwrap_err().contains("always on"));
-        assert!(Switches::parse(Some("all"), None).unwrap().listed("prune_plans", false));
+        assert!(Switches::parse(Some("everything"), None)
+            .unwrap_err()
+            .starts_with("TRAMMEL_TOOLS: unknown group \"everything\""));
+        assert!(Switches::parse(None, Some("core"))
+            .unwrap_err()
+            .contains("always on"));
+        assert!(Switches::parse(None, Some("status"))
+            .unwrap_err()
+            .contains("always on"));
+        assert!(Switches::parse(Some("all"), None)
+            .unwrap()
+            .listed("prune_plans", false));
     }
 
     const FILE: &str = "# Project\n\n```sh\ntrammel: disable verify\n```\n\n```agent-tools\n# one agent works here\ntrammel: disable locks notes   # coordinationhub owns leases\nchisel: disable locks, history\nTRAMMEL: tools all\n```\n\n```agent-tools\ntrammel: disable recipes\n```\n";
@@ -356,13 +472,30 @@ mod tests {
     #[test]
     fn the_first_agent_tools_block_gives_this_tools_lines() {
         let lines = agent_lines(FILE);
-        assert_eq!(lines, AgentLines { block: true, tools: vec!["all".into()], disable: vec!["locks notes".into()] });
+        assert_eq!(
+            lines,
+            AgentLines {
+                block: true,
+                tools: vec!["all".into()],
+                disable: vec!["locks notes".into()]
+            }
+        );
         assert_eq!(agent_lines("# no block here\n"), AgentLines::default());
-        assert_eq!(agent_lines("~~~agent-tools\nother: disable x\n~~~\n"), AgentLines { block: true, ..AgentLines::default() });
+        assert_eq!(
+            agent_lines("~~~agent-tools\nother: disable x\n~~~\n"),
+            AgentLines {
+                block: true,
+                ..AgentLines::default()
+            }
+        );
         // An example shown inside a longer fence is not a block.
-        assert_eq!(agent_lines("````markdown\n```agent-tools\ntrammel: disable locks\n```\n````\n"), AgentLines::default());
+        assert_eq!(
+            agent_lines("````markdown\n```agent-tools\ntrammel: disable locks\n```\n````\n"),
+            AgentLines::default()
+        );
         // This repo's AGENTS.md documents the block that way, so it switches nothing.
-        let own = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/AGENTS.md")).unwrap();
+        let own =
+            std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/AGENTS.md")).unwrap();
         assert!(own.contains("```agent-tools"));
         assert_eq!(agent_lines(&own), AgentLines::default());
     }
@@ -371,14 +504,26 @@ mod tests {
     fn env_beats_the_file_per_key() {
         let file = agent_lines(FILE);
         let s = Switches::resolve(None, None, &file).unwrap();
-        assert!(!s.listed("claim_step", true) && !s.listed("add_note", true) && s.listed("prune_plans", false));
+        assert!(
+            !s.listed("claim_step", true)
+                && !s.listed("add_note", true)
+                && s.listed("prune_plans", false)
+        );
         assert_eq!(s.check_call("claim_step").unwrap_err(), "tool \"claim_step\" is disabled (group \"locks\") by AGENTS.md agent-tools; remove \"locks\" from the \"trammel: disable\" line to enable");
         // TRAMMEL_DISABLE replaces the file's disable line; the file's tools line still applies.
         let s = Switches::resolve(None, Some("notes"), &file).unwrap();
-        assert!(s.listed("claim_step", false) && !s.listed("add_note", true) && s.listed("prune_plans", false));
+        assert!(
+            s.listed("claim_step", false)
+                && !s.listed("add_note", true)
+                && s.listed("prune_plans", false)
+        );
         // TRAMMEL_TOOLS replaces the file's tools line; the file's disable line still applies.
         let s = Switches::resolve(Some("verify"), None, &file).unwrap();
-        assert!(!s.listed("prune_plans", true) && !s.listed("claim_step", true) && s.listed("verify_step", false));
+        assert!(
+            !s.listed("prune_plans", true)
+                && !s.listed("claim_step", true)
+                && s.listed("verify_step", false)
+        );
     }
 
     #[test]

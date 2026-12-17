@@ -21,7 +21,9 @@ const MANIFEST: &str = "scripts/syntax_core_manifest.txt";
 fn entries(lines: &[String]) -> Result<Vec<(String, String)>, ExitCode> {
     let mut out = Vec::new();
     for (n, line) in lines.iter().enumerate() {
-        if py::strip(line).is_empty() { continue; }
+        if py::strip(line).is_empty() {
+            continue;
+        }
         let Some((digest, path)) = py::split_once_ws(line) else {
             eprintln!("{MANIFEST} line {}: expected \"<sha256>  <path>\"", n + 1);
             return Err(ExitCode::from(1));
@@ -45,7 +47,10 @@ fn problems(root: &Path, entries: &[(String, String)]) -> Vec<String> {
         let mut lf = Vec::with_capacity(bytes.len());
         let mut i = 0;
         while i < bytes.len() {
-            if bytes[i] == b'\r' && bytes.get(i + 1) == Some(&b'\n') { i += 1; continue; }
+            if bytes[i] == b'\r' && bytes.get(i + 1) == Some(&b'\n') {
+                i += 1;
+                continue;
+            }
             lf.push(bytes[i]);
             i += 1;
         }
@@ -62,7 +67,10 @@ fn run(root: &Path, args: &[String]) -> ExitCode {
         Err(_) => return py::not_found(MANIFEST),
     };
     let lines = py::splitlines(&text);
-    let entries = match entries(&lines) { Ok(e) => e, Err(code) => return code };
+    let entries = match entries(&lines) {
+        Ok(e) => e,
+        Err(code) => return code,
+    };
     let bad = problems(root, &entries);
     if !bad.is_empty() {
         println!("{}", bad.join("\n"));
@@ -73,7 +81,10 @@ fn run(root: &Path, args: &[String]) -> ExitCode {
         let other = Path::new(&args[1]);
         for (_, path) in &entries {
             let Ok(theirs) = std::fs::read(other.join(path)) else {
-                eprintln!("{} has no {path}; pass the root of a stele-context checkout", py::path_str(&args[1]));
+                eprintln!(
+                    "{} has no {path}; pass the root of a stele-context checkout",
+                    py::path_str(&args[1])
+                );
                 return ExitCode::from(1);
             };
             let ours = std::fs::read(root.join(path)).unwrap_or_default();
@@ -97,7 +108,8 @@ mod tests {
     use super::*;
 
     fn tree(tag: &str) -> std::path::PathBuf {
-        let dir = std::env::temp_dir().join(format!("trammel-check-core-{tag}-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("trammel-check-core-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("scripts")).unwrap();
         std::fs::create_dir_all(dir.join("src")).unwrap();
@@ -125,7 +137,10 @@ mod tests {
         let mut manifest = std::fs::read_to_string(dir.join(MANIFEST)).unwrap();
         manifest.push_str("00  src/gone.rs\n");
         let lines = py::splitlines(&manifest);
-        assert_eq!(problems(&dir, &entries(&lines).unwrap()), vec!["changed src/a.rs", "missing src/gone.rs"]);
+        assert_eq!(
+            problems(&dir, &entries(&lines).unwrap()),
+            vec!["changed src/a.rs", "missing src/gone.rs"]
+        );
         assert!(entries(&["lonely".to_string()]).is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }

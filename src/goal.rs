@@ -13,14 +13,43 @@ const STOP: &[&str] = &[
 ];
 
 const CREATION: &[&str] = &[
-    "add", "create", "build", "implement", "introduce", "write", "make", "generate", "develop",
-    "establish", "initialize", "scaffold", "set", "setup",
+    "add",
+    "create",
+    "build",
+    "implement",
+    "introduce",
+    "write",
+    "make",
+    "generate",
+    "develop",
+    "establish",
+    "initialize",
+    "scaffold",
+    "set",
+    "setup",
 ];
 
 const REFACTOR: &[&str] = &[
-    "refactor", "consolidate", "deduplicate", "dry", "simplify", "extract", "merge", "reorganize",
-    "cleanup", "clean", "update", "modify", "edit", "fix", "rename", "migrate", "rewrite", "split",
-    "reduce", "improve",
+    "refactor",
+    "consolidate",
+    "deduplicate",
+    "dry",
+    "simplify",
+    "extract",
+    "merge",
+    "reorganize",
+    "cleanup",
+    "clean",
+    "update",
+    "modify",
+    "edit",
+    "fix",
+    "rename",
+    "migrate",
+    "rewrite",
+    "split",
+    "reduce",
+    "improve",
 ];
 
 const EXTS: &[&str] = &[
@@ -75,7 +104,9 @@ pub fn extract_goal_keywords(goal: &str) -> BTreeSet<String> {
         // not the action, so creation verbs stay.
         let compound = parts.len() > 1;
         for part in parts {
-            if part.len() > 2 && !STOP.contains(&part.as_str()) && (compound || !CREATION.contains(&part.as_str()))
+            if part.len() > 2
+                && !STOP.contains(&part.as_str())
+                && (compound || !CREATION.contains(&part.as_str()))
             {
                 out.insert(part);
             }
@@ -152,33 +183,66 @@ impl NamedRefs {
 pub fn named_refs(goal: &str) -> NamedRefs {
     let mut paths = extract_paths_from_goal(goal);
     for token in bare_file_names(goal) {
-        if !paths.iter().any(|p| p == &token || p.ends_with(&format!("/{token}"))) { paths.push(token); }
+        if !paths
+            .iter()
+            .any(|p| p == &token || p.ends_with(&format!("/{token}")))
+        {
+            paths.push(token);
+        }
     }
     let mut modules: Vec<Vec<String>> = Vec::new();
     for path in crate::lang::rust_mods::paths_in(goal) {
-        if !modules.contains(&path) { modules.push(path); }
+        if !modules.contains(&path) {
+            modules.push(path);
+        }
     }
     let mut stems: Vec<String> = Vec::new();
     let mut push_stem = |word: &str| {
         let w = word.trim().to_string();
-        let ok = w.len() > 1 && w.chars().all(is_word_char) && w.chars().next().map(|c| c.is_ascii_alphabetic() || c == '_').unwrap_or(false);
+        let ok = w.len() > 1
+            && w.chars().all(is_word_char)
+            && w.chars()
+                .next()
+                .map(|c| c.is_ascii_alphabetic() || c == '_')
+                .unwrap_or(false);
         let lower = w.to_lowercase();
         // "the test file", "a source file": words that name no particular file.
-        const VAGUE: &[&str] = &["test", "tests", "source", "code", "data", "project", "target", "config", "rust", "python", "main", "lib"];
-        if ok && !VAGUE.contains(&lower.as_str()) && !STOP.contains(&lower.as_str()) && !ARTICLES.contains(&lower.as_str()) && !CREATION.contains(&lower.as_str()) && !FILE_NOUNS.contains(&lower.as_str()) && !stems.contains(&w) {
+        const VAGUE: &[&str] = &[
+            "test", "tests", "source", "code", "data", "project", "target", "config", "rust",
+            "python", "main", "lib",
+        ];
+        if ok
+            && !VAGUE.contains(&lower.as_str())
+            && !STOP.contains(&lower.as_str())
+            && !ARTICLES.contains(&lower.as_str())
+            && !CREATION.contains(&lower.as_str())
+            && !FILE_NOUNS.contains(&lower.as_str())
+            && !stems.contains(&w)
+        {
             stems.push(w);
         }
     };
     for raw in quoted(goal, '`') {
-        if !raw.contains("::") && !raw.contains('/') && !raw.contains('.') { push_stem(&raw); }
-    }
-    let words: Vec<&str> = goal.split(|c: char| !(is_word_char(c) || c == '-')).filter(|w| !w.is_empty()).collect();
-    for (i, word) in words.iter().enumerate() {
-        if matches!(word.to_lowercase().as_str(), "module" | "file") {
-            if let Some(prev) = i.checked_sub(1).and_then(|j| words.get(j)) { push_stem(prev); }
+        if !raw.contains("::") && !raw.contains('/') && !raw.contains('.') {
+            push_stem(&raw);
         }
     }
-    NamedRefs { paths, modules, stems }
+    let words: Vec<&str> = goal
+        .split(|c: char| !(is_word_char(c) || c == '-'))
+        .filter(|w| !w.is_empty())
+        .collect();
+    for (i, word) in words.iter().enumerate() {
+        if matches!(word.to_lowercase().as_str(), "module" | "file") {
+            if let Some(prev) = i.checked_sub(1).and_then(|j| words.get(j)) {
+                push_stem(prev);
+            }
+        }
+    }
+    NamedRefs {
+        paths,
+        modules,
+        stems,
+    }
 }
 
 /// `game.rs`, `models.py`: file names with a code extension and no directory.
@@ -186,10 +250,24 @@ fn bare_file_names(goal: &str) -> Vec<String> {
     let mut out = Vec::new();
     for token in goal.split(|c: char| !(is_path_char(c) || c == '/' || c == '\\')) {
         let token = token.trim_end_matches('.');
-        if token.contains('/') || token.contains('\\') || token.starts_with('.') { continue; }
-        let Some((stem, _)) = token.rsplit_once('.') else { continue };
-        if stem.is_empty() || !stem.chars().next().map(|c| c.is_ascii_alphabetic() || c == '_').unwrap_or(false) { continue; }
-        if has_code_ext(token) && !out.iter().any(|t: &String| t == token) { out.push(token.to_string()); }
+        if token.contains('/') || token.contains('\\') || token.starts_with('.') {
+            continue;
+        }
+        let Some((stem, _)) = token.rsplit_once('.') else {
+            continue;
+        };
+        if stem.is_empty()
+            || !stem
+                .chars()
+                .next()
+                .map(|c| c.is_ascii_alphabetic() || c == '_')
+                .unwrap_or(false)
+        {
+            continue;
+        }
+        if has_code_ext(token) && !out.iter().any(|t: &String| t == token) {
+            out.push(token.to_string());
+        }
     }
     out
 }
@@ -215,9 +293,22 @@ fn path_words(goal: &str, stems: bool) -> String {
     paths.sort_by_key(|p| std::cmp::Reverse(p.len()));
     for path in paths {
         let parts: Vec<&str> = path.split('/').collect();
-        let Some((last, dirs)) = parts.split_last() else { continue };
-        let mut words: Vec<String> = dirs.iter().filter(|part| !GENERIC_DIRS.contains(&part.to_lowercase().as_str())).map(|s| s.to_string()).collect();
-        if stems { words.push(last.rsplit_once('.').map(|(s, _)| s).unwrap_or(last).to_string()); }
+        let Some((last, dirs)) = parts.split_last() else {
+            continue;
+        };
+        let mut words: Vec<String> = dirs
+            .iter()
+            .filter(|part| !GENERIC_DIRS.contains(&part.to_lowercase().as_str()))
+            .map(|s| s.to_string())
+            .collect();
+        if stems {
+            words.push(
+                last.rsplit_once('.')
+                    .map(|(s, _)| s)
+                    .unwrap_or(last)
+                    .to_string(),
+            );
+        }
         text = text.replace(&path, &format!(" {} ", words.join(" ")));
     }
     text
@@ -274,14 +365,33 @@ fn is_path_char(c: char) -> bool {
 }
 
 pub fn has_refactor_intent(goal: &str) -> bool {
-    ident_alpha(goal).iter().any(|w| REFACTOR.contains(&w.as_str()))
+    ident_alpha(goal)
+        .iter()
+        .any(|w| REFACTOR.contains(&w.as_str()))
 }
 
 /// Nouns that, after a creation verb, mean "a new file".
 const FILE_NOUNS: &[&str] = &[
-    "file", "module", "class", "component", "page", "screen", "view", "endpoint", "route",
-    "script", "service", "handler", "controller", "plugin", "command", "crate", "package",
-    "binary", "example", "migration",
+    "file",
+    "module",
+    "class",
+    "component",
+    "page",
+    "screen",
+    "view",
+    "endpoint",
+    "route",
+    "script",
+    "service",
+    "handler",
+    "controller",
+    "plugin",
+    "command",
+    "crate",
+    "package",
+    "binary",
+    "example",
+    "migration",
 ];
 
 const ARTICLES: &[&str] = &["a", "an", "the", "new", "one", "another"];
@@ -292,19 +402,32 @@ const ARTICLES: &[&str] = &["a", "an", "the", "new", "one", "another"];
 /// existing code ("add a blocks_build flag to props") gives none.
 pub fn new_file_names(goal: &str) -> Vec<String> {
     let lower = goal.to_lowercase();
-    let words: Vec<&str> = lower.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '-')).filter(|w| !w.is_empty()).collect();
-    if !words.iter().any(|w| CREATION.contains(w) || *w == "new") { return Vec::new(); }
+    let words: Vec<&str> = lower
+        .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '-'))
+        .filter(|w| !w.is_empty())
+        .collect();
+    if !words.iter().any(|w| CREATION.contains(w) || *w == "new") {
+        return Vec::new();
+    }
     let mut names = Vec::new();
     for (i, word) in words.iter().enumerate() {
-        if !FILE_NOUNS.contains(word) { continue; }
+        if !FILE_NOUNS.contains(word) {
+            continue;
+        }
         // "a module called X" / "a module named X"
         if matches!(words.get(i + 1), Some(&"called") | Some(&"named")) {
-            if let Some(name) = words.get(i + 2) { names.push(name.replace('-', "_")); }
+            if let Some(name) = words.get(i + 2) {
+                names.push(name.replace('-', "_"));
+            }
             continue;
         }
         // "a props module", "a new settings page"
         if let Some(prev) = i.checked_sub(1).and_then(|j| words.get(j)) {
-            if !ARTICLES.contains(prev) && !STOP.contains(prev) && !CREATION.contains(prev) && !FILE_NOUNS.contains(prev) {
+            if !ARTICLES.contains(prev)
+                && !STOP.contains(prev)
+                && !CREATION.contains(prev)
+                && !FILE_NOUNS.contains(prev)
+            {
                 names.push(prev.replace('-', "_"));
             }
         }
@@ -323,13 +446,38 @@ pub fn has_creation_intent(goal: &str) -> bool {
         return false;
     }
     const ROLES: &[&str] = &[
-        "service", "services", "route", "routes", "controller", "controllers", "handler",
-        "handlers", "engine", "engines", "plugin", "plugins", "registry", "registries",
-        "collector", "aggregator", "middleware", "model", "models", "repository", "repositories",
-        "algorithm", "algorithms", "generator", "generators", "workflow", "marketplace",
+        "service",
+        "services",
+        "route",
+        "routes",
+        "controller",
+        "controllers",
+        "handler",
+        "handlers",
+        "engine",
+        "engines",
+        "plugin",
+        "plugins",
+        "registry",
+        "registries",
+        "collector",
+        "aggregator",
+        "middleware",
+        "model",
+        "models",
+        "repository",
+        "repositories",
+        "algorithm",
+        "algorithms",
+        "generator",
+        "generators",
+        "workflow",
+        "marketplace",
         "pipeline",
     ];
-    ident_alpha(goal).iter().any(|w| ROLES.contains(&w.as_str()))
+    ident_alpha(goal)
+        .iter()
+        .any(|w| ROLES.contains(&w.as_str()))
 }
 
 fn ident_alpha(goal: &str) -> Vec<String> {
@@ -355,13 +503,20 @@ pub fn keyword_variants(keywords: &BTreeSet<String>) -> BTreeSet<String> {
     variants
 }
 
-pub fn matched_keywords(goal_keywords: &BTreeSet<String>, candidate_words: &BTreeSet<String>) -> BTreeSet<String> {
+pub fn matched_keywords(
+    goal_keywords: &BTreeSet<String>,
+    candidate_words: &BTreeSet<String>,
+) -> BTreeSet<String> {
     let variants = keyword_variants(goal_keywords);
     let mut matched = BTreeSet::new();
     if variants.intersection(candidate_words).next().is_some() {
         for kw in goal_keywords {
             let one = BTreeSet::from([kw.clone()]);
-            if keyword_variants(&one).intersection(candidate_words).next().is_some() {
+            if keyword_variants(&one)
+                .intersection(candidate_words)
+                .next()
+                .is_some()
+            {
                 matched.insert(kw.clone());
             }
         }
@@ -370,7 +525,8 @@ pub fn matched_keywords(goal_keywords: &BTreeSet<String>, candidate_words: &BTre
         let kw_lc = kw.to_lowercase();
         for cw in candidate_words {
             let cw_lc = cw.to_lowercase();
-            if (kw_lc.len() >= 4 && cw_lc.contains(&kw_lc)) || (cw_lc.len() >= 4 && kw_lc.contains(&cw_lc))
+            if (kw_lc.len() >= 4 && cw_lc.contains(&kw_lc))
+                || (cw_lc.len() >= 4 && kw_lc.contains(&cw_lc))
             {
                 matched.insert(kw.clone());
             }
@@ -380,17 +536,52 @@ pub fn matched_keywords(goal_keywords: &BTreeSet<String>, candidate_words: &BTre
 }
 
 const PHRASES: &[&str] = &[
-    "conflict resolution", "real-time", "real time", "ai-powered", "ai powered", "collaborative",
-    "fallback", "merge suggestions", "smart", "intelligent", "automated", "dynamic", "adaptive",
-    "context-aware", "context aware", "best practice", "industry standard", "enterprise grade",
-    "scalable", "robust", "seamless", "end-to-end", "end to end", "holistic", "comprehensive",
-    "integrated", "unified", "next-gen", "next gen", "cutting edge", "state of the art",
-    "modernized", "optimized",
+    "conflict resolution",
+    "real-time",
+    "real time",
+    "ai-powered",
+    "ai powered",
+    "collaborative",
+    "fallback",
+    "merge suggestions",
+    "smart",
+    "intelligent",
+    "automated",
+    "dynamic",
+    "adaptive",
+    "context-aware",
+    "context aware",
+    "best practice",
+    "industry standard",
+    "enterprise grade",
+    "scalable",
+    "robust",
+    "seamless",
+    "end-to-end",
+    "end to end",
+    "holistic",
+    "comprehensive",
+    "integrated",
+    "unified",
+    "next-gen",
+    "next gen",
+    "cutting edge",
+    "state of the art",
+    "modernized",
+    "optimized",
 ];
 
 const SCOPE: &[&str] = &[
-    "system", "framework", "platform", "infrastructure", "architecture", "ecosystem", "solution",
-    "stack", "suite", "toolkit",
+    "system",
+    "framework",
+    "platform",
+    "infrastructure",
+    "architecture",
+    "ecosystem",
+    "solution",
+    "stack",
+    "suite",
+    "toolkit",
 ];
 
 pub struct Ambiguity {

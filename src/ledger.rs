@@ -1,4 +1,4 @@
-//! Uniform 5-state honest tool ledger (`IDEA-14`, Contract 1).
+//! Uniform 5-state tool ledger for verification commands.
 //!
 //! Every verification reply and stored receipt carries a `tool_ledger` array
 //! whose entries obey the suite-wide schema shared with Chisel, Probatio,
@@ -11,7 +11,7 @@ use crate::json::Value;
 pub const MAX_TOOL_CHARS: usize = 120;
 pub const MAX_EVIDENCE_CHARS: usize = 300;
 
-/// Exact 5-state uppercase status vocabulary (Contract 1).
+/// Exact 5-state uppercase status vocabulary.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LedgerStatus {
     Pass,
@@ -82,7 +82,7 @@ pub fn to_value(entries: &[LedgerEntry]) -> Value {
     Value::Array(entries.iter().map(LedgerEntry::value).collect())
 }
 
-/// Validate a JSON `"tool_ledger"` array against Contract 1 invariants.
+/// Validate a JSON `"tool_ledger"` array against status and evidence invariants.
 pub fn validate(value: &Value) -> Result<(), String> {
     let items =
         canon::as_array(value).ok_or_else(|| "tool_ledger must be a JSON array".to_string())?;

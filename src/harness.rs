@@ -38,9 +38,11 @@ pub struct VerifyRequest {
     /// `ref`: run on a clean checkout of this commit instead of the working
     /// tree.
     pub git_ref: Option<String>,
-    /// `PA-06` `#45`: strict uncommitted-diff preflight mode refuses detached-HEAD
-    /// worktrees or committed-only `ref` checkouts.
+    /// Strict uncommitted-diff preflight mode: refuses detached-HEAD worktrees
+    /// or committed-only `ref` checkouts.
     pub preflight_uncommitted: bool,
+    /// When true, any skipped or ignored test causes the run to fail.
+    pub strict_skips: bool,
 }
 
 impl VerifyRequest {
@@ -55,6 +57,7 @@ impl VerifyRequest {
             cancel: None,
             git_ref: None,
             preflight_uncommitted: false,
+            strict_skips: false,
         }
     }
 }
@@ -84,12 +87,16 @@ pub struct Ready {
 }
 
 /// Check the edits, make the copy and write the edits into it. A bad `ref`,
-/// a `PA-06` detached-worktree uncommitted preflight, and a copy too deep for
+/// a detached-worktree uncommitted preflight, and a copy too deep for
 /// Windows are refusals.
 pub fn prepare(request: &VerifyRequest) -> Result<Stage, Refusal> {
     let static_analysis = static_analysis(&request.edits);
     let preflight = preflight(&request.edits);
-    let cmd_label = if request.test_cmd.is_empty() { "test_cmd".to_string() } else { request.test_cmd.join(" ") };
+    let cmd_label = if request.test_cmd.is_empty() {
+        "test_cmd".to_string()
+    } else {
+        request.test_cmd.join(" ")
+    };
     // An edit with unbalanced brackets cannot pass. Say so now instead of
     // copying the project and running tests that may not even import it.
     if crate::canon::get(&preflight, "ok").and_then(crate::canon::as_bool) == Some(false) {
@@ -100,7 +107,11 @@ pub fn prepare(request: &VerifyRequest) -> Result<Stage, Refusal> {
             .unwrap_or("preflight bracket check failed");
         let ledger_entries = vec![
             LedgerEntry::new("trammel_preflight", LedgerStatus::Fail, first_issue),
-            LedgerEntry::new(&cmd_label, LedgerStatus::NotRun, "skipped because bracket preflight failed"),
+            LedgerEntry::new(
+                &cmd_label,
+                LedgerStatus::NotRun,
+                "skipped because bracket preflight failed",
+            ),
         ];
         return Ok(Stage::Done(crate::canon::obj(vec![
             ("success", Value::Bool(false)),
@@ -114,7 +125,11 @@ pub fn prepare(request: &VerifyRequest) -> Result<Stage, Refusal> {
         ])));
     }
     if request.test_cmd.is_empty() {
-        let ledger_entries = vec![LedgerEntry::new("test_cmd", LedgerStatus::NotRun, "no test command configured or detected")];
+        let ledger_entries = vec![LedgerEntry::new(
+            "test_cmd",
+            LedgerStatus::NotRun,
+            "no test command configured or detected",
+        )];
         return Ok(Stage::Done(crate::canon::obj(vec![
             ("success", Value::Bool(false)),
             ("score", Value::Float(0.0)),
@@ -125,29 +140,33 @@ pub fn prepare(request: &VerifyRequest) -> Result<Stage, Refusal> {
             ("tool_ledger", ledger::to_value(&ledger_entries)),
         ])));
     }
-    // PA-06 (#45): guard against running uncommitted-diff preflight inside a
-    // detached-HEAD worktree or against a committed-only ref.
+    // Guard against running uncommitted-diff preflight inside a detached-HEAD
+    // worktree or against a committed-only ref.
     let wt = crate::gitref::worktree_state(&request.root);
     if request.preflight_uncommitted {
         if request.git_ref.is_some() {
             return Err(Refusal {
                 code: "detached_worktree_preflight",
-                message: "refused uncommitted-diff preflight with ref set (PA-06): a ref checkout reflects only committed HEAD and hides uncommitted working-tree changes".into(),
+                message: "refused uncommitted-diff preflight with ref set: a ref checkout reflects only committed HEAD and hides uncommitted working-tree changes".into(),
                 hint: "Omit ref to verify uncommitted changes in the working tree, or pass verify_fix: true with base_ref for two-phase causal proof".into(),
             });
         }
         if wt.in_git && wt.detached_head {
             return Err(Refusal {
                 code: "detached_worktree_preflight",
-                message: "refused uncommitted-diff preflight inside a detached-HEAD worktree (PA-06): detached worktrees see only committed HEAD".into(),
+                message: "refused uncommitted-diff preflight inside a detached-HEAD worktree: detached worktrees see only committed HEAD".into(),
                 hint: "Run uncommitted preflight from the active branch working tree, or pass verify_fix: true with base_ref".into(),
             });
         }
     }
-    let worktree_warning = if wt.in_git && wt.detached_head && wt.linked_worktree && request.git_ref.is_none() {
-        Some("PA-06 warning: running inside a detached-HEAD linked worktree; uncommitted edits in the main working tree are not visible here".to_string())
+    let worktree_warning = if wt.in_git
+        && wt.detached_head
+        && wt.linked_worktree
+        && request.git_ref.is_none()
+    {
+        Some("running inside a detached-HEAD linked worktree; uncommitted edits in the main working tree are not visible here".to_string())
     } else if wt.in_git && wt.dirty && request.git_ref.is_some() {
-        Some("PA-06 warning: ref verifies only the committed snapshot and ignores uncommitted working-tree changes; omit ref or use verify_fix: true for uncommitted preflight".to_string())
+        Some("ref verifies only the committed snapshot and ignores uncommitted working-tree changes; omit ref or use verify_fix: true for uncommitted preflight".to_string())
     } else {
         None
     };
@@ -160,11 +179,16 @@ pub fn prepare(request: &VerifyRequest) -> Result<Stage, Refusal> {
             hint: "Pass ref as a branch, tag or commit id of the project's repository (e.g. HEAD), or leave it out to verify the working tree".into(),
         })?),
     };
-    let source = match &commit { Some(id) => Source::Commit(id.clone()), None => Source::WorkingTree };
+    let source = match &commit {
+        Some(id) => Source::Commit(id.clone()),
+        None => Source::WorkingTree,
+    };
     let mut ws = match Workspace::prepare(&request.root, &source) {
         Ok(ws) => ws,
         Err(PrepareError::PathTooLong { tree, len }) => return Err(too_long(&tree, &len)),
-        Err(PrepareError::Failed(err)) => return Ok(Stage::Done(fail(&err, static_analysis, preflight))),
+        Err(PrepareError::Failed(err)) => {
+            return Ok(Stage::Done(fail(&err, static_analysis, preflight)))
+        }
     };
     for (path, content) in &request.edits {
         if let Err(err) = ws.write_edit(path, content) {
@@ -172,7 +196,14 @@ pub fn prepare(request: &VerifyRequest) -> Result<Stage, Refusal> {
             return Ok(Stage::Done(fail(&err, static_analysis, preflight)));
         }
     }
-    Ok(Stage::Ready(Box::new(Ready { ws, static_analysis, preflight, started, commit, worktree_warning })))
+    Ok(Stage::Ready(Box::new(Ready {
+        ws,
+        static_analysis,
+        preflight,
+        started,
+        commit,
+        worktree_warning,
+    })))
 }
 
 fn too_long(tree: &Path, len: &PathLen) -> Refusal {
@@ -191,8 +222,16 @@ pub fn verify(request: &VerifyRequest) -> Value {
     match prepare(request) {
         Ok(stage) => finish(stage, request),
         Err(refusal) => {
-            let cmd = if request.test_cmd.is_empty() { "verify_step".to_string() } else { request.test_cmd.join(" ") };
-            let ledger_entries = vec![LedgerEntry::new(&cmd, LedgerStatus::NotRun, format!("refused ({}): {}", refusal.code, refusal.message))];
+            let cmd = if request.test_cmd.is_empty() {
+                "verify_step".to_string()
+            } else {
+                request.test_cmd.join(" ")
+            };
+            let ledger_entries = vec![LedgerEntry::new(
+                &cmd,
+                LedgerStatus::NotRun,
+                format!("refused ({}): {}", refusal.code, refusal.message),
+            )];
             crate::canon::obj(vec![
                 ("success", Value::Bool(false)),
                 ("score", Value::Float(0.0)),
@@ -215,10 +254,25 @@ pub fn finish(stage: Stage, request: &VerifyRequest) -> Value {
 }
 
 fn run(ready: Ready, request: &VerifyRequest) -> Value {
-    let Ready { ws, static_analysis, preflight, started, commit, worktree_warning } = ready;
+    let Ready {
+        ws,
+        static_analysis,
+        preflight,
+        started,
+        commit,
+        worktree_warning,
+    } = ready;
     let mut env: Vec<(&str, PathBuf)> = Vec::new();
-    if let Some(target) = &ws.target { env.push(("CARGO_TARGET_DIR", target.clone())); }
-    let outcome = run_cmd(&ws.tree, &request.test_cmd, request.timeout, &env, request.cancel.as_deref());
+    if let Some(target) = &ws.target {
+        env.push(("CARGO_TARGET_DIR", target.clone()));
+    }
+    let outcome = run_cmd(
+        &ws.tree,
+        &request.test_cmd,
+        request.timeout,
+        &env,
+        request.cancel.as_deref(),
+    );
     let left = ws.left_behind();
     let target = ws.target.clone().unwrap_or_else(|| ws.tree.join("target"));
     let copy = crate::canon::obj(vec![
@@ -235,14 +289,25 @@ fn run(ready: Ready, request: &VerifyRequest) -> Value {
     ws.finish();
     let combined = format!("{}\n{}", outcome.output, outcome.trace);
     let test_counts = crate::testfail::parse_counts(&combined);
-    let denominator_failure = if outcome.success {
-        test_counts.as_ref().and_then(crate::testfail::TestCounts::denominator_error)
+    let skipped_names = if test_counts.as_ref().map(|c| c.skipped > 0).unwrap_or(false) {
+        crate::testfail::skipped_tests(&combined)
+    } else {
+        Vec::new()
+    };
+    let count_error = if outcome.success {
+        test_counts
+            .as_ref()
+            .and_then(|c| c.count_error(request.strict_skips))
     } else {
         None
     };
-    let effective_success = outcome.success && denominator_failure.is_none();
-    let failed = if effective_success { Vec::new() } else { crate::testfail::failed_tests(&combined) };
-    let full_trace = match &denominator_failure {
+    let effective_success = outcome.success && count_error.is_none();
+    let failed = if effective_success {
+        Vec::new()
+    } else {
+        crate::testfail::failed_tests(&combined)
+    };
+    let full_trace = match &count_error {
         Some(reason) if outcome.trace.trim().is_empty() => reason.clone(),
         Some(reason) => format!("{}\n{reason}", outcome.trace),
         None => outcome.trace.clone(),
@@ -256,62 +321,159 @@ fn run(ready: Ready, request: &VerifyRequest) -> Value {
         ledger_entries.push(LedgerEntry::new(
             "trammel_preflight",
             LedgerStatus::Pass,
-            format!("bracket check passed for {} edited file(s)", request.edits.len()),
+            format!(
+                "bracket check passed for {} edited file(s)",
+                request.edits.len()
+            ),
         ));
     }
+    let unsupported_reason = outcome.unsupported_env.clone().or_else(|| {
+        (!effective_success)
+            .then(|| ledger::detect_unsupported_env(&combined))
+            .flatten()
+    });
+    let ran_to_exit = !outcome.not_installed
+        && unsupported_reason.is_none()
+        && !outcome.cancelled
+        && !outcome.timed_out;
     let primary_entry = if outcome.not_installed {
-        LedgerEntry::new(&cmd_name, LedgerStatus::NotInstalled, format!("{} not found on PATH", request.test_cmd.first().map(String::as_str).unwrap_or("command")))
-    } else if let Some(reason) = outcome.unsupported_env.clone().or_else(|| (!effective_success).then(|| ledger::detect_unsupported_env(&combined)).flatten()) {
+        LedgerEntry::new(
+            &cmd_name,
+            LedgerStatus::NotInstalled,
+            format!(
+                "{} not found on PATH",
+                request
+                    .test_cmd
+                    .first()
+                    .map(String::as_str)
+                    .unwrap_or("command")
+            ),
+        )
+    } else if let Some(reason) = unsupported_reason {
         LedgerEntry::new(&cmd_name, LedgerStatus::UnsupportedEnv, reason)
     } else if outcome.cancelled {
-        LedgerEntry::new(&cmd_name, LedgerStatus::NotRun, "cancelled by cancel_job before completion")
+        LedgerEntry::new(
+            &cmd_name,
+            LedgerStatus::NotRun,
+            "cancelled by cancel_job before completion",
+        )
     } else if outcome.timed_out {
-        LedgerEntry::new(&cmd_name, LedgerStatus::Fail, format!("timed out after {}s", request.timeout.as_secs()))
-    } else if let Some(reason) = &denominator_failure {
+        LedgerEntry::new(
+            &cmd_name,
+            LedgerStatus::Fail,
+            format!("timed out after {}s", request.timeout.as_secs()),
+        )
+    } else if let Some(reason) = &count_error {
         LedgerEntry::new(&cmd_name, LedgerStatus::Fail, reason)
     } else if effective_success {
-        let ev = test_counts.as_ref().map(crate::testfail::TestCounts::evidence_line).unwrap_or_else(|| format!("exit 0 in {elapsed_s}s"));
+        let ev = test_counts
+            .as_ref()
+            .map(crate::testfail::TestCounts::evidence_line)
+            .unwrap_or_else(|| format!("exit 0 in {elapsed_s}s; no test counts recognised"));
         LedgerEntry::new(&cmd_name, LedgerStatus::Pass, ev)
     } else {
         let ev = if let Some(counts) = &test_counts {
             counts.evidence_line()
         } else {
             let line = crate::testfail::summary(&combined, 180);
-            if line.trim().is_empty() { "command exited non-zero".to_string() } else { line }
+            if line.trim().is_empty() {
+                "command exited non-zero; no test counts recognised".to_string()
+            } else {
+                format!("{line}; no test counts recognised")
+            }
         };
         LedgerEntry::new(&cmd_name, LedgerStatus::Fail, ev)
     };
     ledger_entries.push(primary_entry);
     let mut out = crate::canon::obj(vec![
         ("success", Value::Bool(effective_success)),
-        ("score", Value::Float(if effective_success { 1.0 } else { 0.0 })),
+        (
+            "score",
+            Value::Float(if effective_success { 1.0 } else { 0.0 }),
+        ),
         ("output", Value::string(output)),
         ("trace", Value::string(trace)),
         ("truncated", Value::Bool(truncated || out_trunc)),
         ("elapsed_s", Value::Float(elapsed_s)),
         ("timeout_s", Value::Int(request.timeout.as_secs() as i64)),
         ("copy", copy),
-        ("source", Value::string(if commit.is_some() { "commit" } else { "working_tree" })),
+        (
+            "source",
+            Value::string(if commit.is_some() {
+                "commit"
+            } else {
+                "working_tree"
+            }),
+        ),
         ("left_behind", left.value()),
         ("static_analysis", static_analysis),
         ("preflight", preflight),
         ("tool_ledger", ledger::to_value(&ledger_entries)),
     ]);
-    if let Some(counts) = test_counts { crate::canon::insert(&mut out, "test_counts", counts.value()); }
-    if let Some(reason) = denominator_failure { crate::canon::insert(&mut out, "denominator_failure", Value::string(reason)); }
-    if let Some(warning) = worktree_warning { crate::canon::insert(&mut out, "worktree_warning", Value::string(warning)); }
+    if let Some(counts) = test_counts {
+        if counts.skipped > 0 {
+            crate::canon::insert(&mut out, "skipped", Value::Int(counts.skipped as i64));
+            if !skipped_names.is_empty() {
+                let listed: Vec<Value> = skipped_names
+                    .iter()
+                    .take(crate::testfail::MAX_SKIPPED_TESTS)
+                    .cloned()
+                    .map(Value::String)
+                    .collect();
+                crate::canon::insert(&mut out, "skipped_tests", Value::Array(listed));
+            }
+            let total_skipped = counts.skipped.max(skipped_names.len() as u64);
+            if total_skipped > crate::testfail::MAX_SKIPPED_TESTS as u64 {
+                crate::canon::insert(
+                    &mut out,
+                    "skipped_more",
+                    Value::Int((total_skipped - crate::testfail::MAX_SKIPPED_TESTS as u64) as i64),
+                );
+            }
+        }
+        crate::canon::insert(&mut out, "test_counts", counts.value());
+    } else if ran_to_exit {
+        crate::canon::insert(
+            &mut out,
+            "test_counts_note",
+            Value::string("no test counts recognised"),
+        );
+    }
+    if let Some(reason) = count_error {
+        crate::canon::insert(&mut out, "test_count_error", Value::string(reason));
+    }
+    if let Some(warning) = worktree_warning {
+        crate::canon::insert(&mut out, "worktree_warning", Value::string(warning));
+    }
     if let Some(id) = commit {
         crate::canon::insert(&mut out, "commit", Value::string(id));
-        if let Some(name) = &request.git_ref { crate::canon::insert(&mut out, "ref", Value::string(name.clone())); }
+        if let Some(name) = &request.git_ref {
+            crate::canon::insert(&mut out, "ref", Value::string(name.clone()));
+        }
     }
-    if let Some(warning) = path_warning { crate::canon::insert(&mut out, "path_warning", Value::string(warning)); }
+    if let Some(warning) = path_warning {
+        crate::canon::insert(&mut out, "path_warning", Value::string(warning));
+    }
     if !failed.is_empty() {
         let total = failed.len();
-        let listed: Vec<Value> = failed.into_iter().take(crate::testfail::MAX_TESTS)
-            .map(|(name, excerpt)| crate::canon::obj(vec![("name", Value::string(name)), ("excerpt", Value::string(excerpt))]))
+        let listed: Vec<Value> = failed
+            .into_iter()
+            .take(crate::testfail::MAX_TESTS)
+            .map(|(name, excerpt)| {
+                crate::canon::obj(vec![
+                    ("name", Value::string(name)),
+                    ("excerpt", Value::string(excerpt)),
+                ])
+            })
             .collect();
         crate::canon::insert(&mut out, "failed_tests", Value::Array(listed));
-        if total > crate::testfail::MAX_TESTS { crate::canon::insert(&mut out, "failed_tests_more", Value::Int((total - crate::testfail::MAX_TESTS) as i64)); }
+        if total > crate::testfail::MAX_TESTS {
+            crate::canon::insert(
+                &mut out,
+                "failed_tests_more",
+                Value::Int((total - crate::testfail::MAX_TESTS) as i64),
+            );
+        }
     }
     if outcome.timed_out {
         crate::canon::insert(&mut out, "timed_out", Value::Bool(true));
@@ -320,7 +482,9 @@ fn run(ready: Ready, request: &VerifyRequest) -> Value {
             request.timeout.as_secs()
         )));
     }
-    if outcome.cancelled { crate::canon::insert(&mut out, "cancelled", Value::Bool(true)); }
+    if outcome.cancelled {
+        crate::canon::insert(&mut out, "cancelled", Value::Bool(true));
+    }
     out
 }
 
@@ -339,17 +503,27 @@ struct Ran {
 /// fallback, because `python3.exe` there is usually the Store installer stub that
 /// exits 49 without running anything. Returns the path and whether it is that alias.
 /// Names with a directory or an extension are left to `Command`.
-pub fn find_program(name: &str, path: Option<&std::ffi::OsStr>, pathext: &str) -> Option<(PathBuf, bool)> {
+pub fn find_program(
+    name: &str,
+    path: Option<&std::ffi::OsStr>,
+    pathext: &str,
+) -> Option<(PathBuf, bool)> {
     let as_path = Path::new(name);
-    if as_path.components().count() != 1 || as_path.extension().is_some() { return None; }
+    if as_path.components().count() != 1 || as_path.extension().is_some() {
+        return None;
+    }
     let mut alias = None;
     for dir in std::env::split_paths(path?) {
         let is_alias = dir.ends_with(Path::new("Microsoft").join("WindowsApps"));
         for ext in pathext.split(';').filter(|e| !e.is_empty()) {
             let candidate = dir.join(format!("{name}{}", ext.to_ascii_lowercase()));
             // Store aliases are reparse points that `is_file` cannot follow.
-            if std::fs::symlink_metadata(&candidate).is_err() { continue; }
-            if !is_alias { return Some((candidate, false)); }
+            if std::fs::symlink_metadata(&candidate).is_err() {
+                continue;
+            }
+            if !is_alias {
+                return Some((candidate, false));
+            }
             alias.get_or_insert((candidate, true));
         }
     }
@@ -365,7 +539,9 @@ fn windows_lookup(name: &str) -> Option<(PathBuf, bool)> {
 /// `.cmd` shim that `Command::new` does not search for, so resolve it first.
 pub(crate) fn program(name: &str) -> PathBuf {
     if cfg!(windows) {
-        if let Some((found, _)) = windows_lookup(name) { return found; }
+        if let Some((found, _)) = windows_lookup(name) {
+            return found;
+        }
     }
     PathBuf::from(name)
 }
@@ -374,33 +550,47 @@ pub(crate) fn program(name: &str) -> PathBuf {
 /// Windows the first real `python3` or `python`, then the `py -3` launcher,
 /// skipping Store aliases while any real install exists.
 pub fn python_cmd() -> Vec<String> {
-    if !cfg!(windows) { return vec!["python3".into()]; }
+    if !cfg!(windows) {
+        return vec!["python3".into()];
+    }
     // Searching PATH x PATHEXT costs tens of milliseconds on Windows; the
     // answer does not change while the server runs.
     static CHOICE: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
-    CHOICE.get_or_init(|| {
-        let pathext = std::env::var("PATHEXT").unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".into());
-        windows_python(std::env::var_os("PATH").as_deref(), &pathext)
-    }).clone()
+    CHOICE
+        .get_or_init(|| {
+            let pathext = std::env::var("PATHEXT").unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".into());
+            windows_python(std::env::var_os("PATH").as_deref(), &pathext)
+        })
+        .clone()
 }
 
 /// The Windows choice behind `python_cmd`, for a given PATH and PATHEXT.
 fn windows_python(path: Option<&std::ffi::OsStr>, pathext: &str) -> Vec<String> {
     for name in ["python3", "python"] {
-        if let Some((_, false)) = find_program(name, path, pathext) { return vec![name.into()]; }
+        if let Some((_, false)) = find_program(name, path, pathext) {
+            return vec![name.into()];
+        }
     }
-    if find_program("py", path, pathext).is_some() { return vec!["py".into(), "-3".into()]; }
+    if find_program("py", path, pathext).is_some() {
+        return vec!["py".into(), "-3".into()];
+    }
     vec!["python3".into()]
 }
 
 /// A command that succeeds and does nothing, for languages without a runner.
 pub fn no_op_cmd() -> Vec<String> {
-    if cfg!(windows) { vec!["cmd".into(), "/C".into(), "exit 0".into()] } else { vec!["true".into()] }
+    if cfg!(windows) {
+        vec!["cmd".into(), "/C".into(), "exit 0".into()]
+    } else {
+        vec!["true".into()]
+    }
 }
 
 /// Read a pipe into a shared buffer while the command runs, so a timeout can
 /// still report what was printed.
-fn drain<R: Read + Send + 'static>(pipe: Option<R>) -> (Arc<Mutex<Vec<u8>>>, std::thread::JoinHandle<()>) {
+fn drain<R: Read + Send + 'static>(
+    pipe: Option<R>,
+) -> (Arc<Mutex<Vec<u8>>>, std::thread::JoinHandle<()>) {
     let buffer = Arc::new(Mutex::new(Vec::new()));
     let sink = Arc::clone(&buffer);
     let handle = std::thread::spawn(move || {
@@ -409,7 +599,11 @@ fn drain<R: Read + Send + 'static>(pipe: Option<R>) -> (Arc<Mutex<Vec<u8>>>, std
         loop {
             match pipe.read(&mut chunk) {
                 Ok(0) | Err(_) => break,
-                Ok(n) => { if let Ok(mut held) = sink.lock() { held.extend_from_slice(&chunk[..n]); } }
+                Ok(n) => {
+                    if let Ok(mut held) = sink.lock() {
+                        held.extend_from_slice(&chunk[..n]);
+                    }
+                }
             }
         }
     });
@@ -417,10 +611,19 @@ fn drain<R: Read + Send + 'static>(pipe: Option<R>) -> (Arc<Mutex<Vec<u8>>>, std
 }
 
 fn text_of(buffer: &Arc<Mutex<Vec<u8>>>) -> String {
-    buffer.lock().map(|held| String::from_utf8_lossy(&held).into_owned()).unwrap_or_default()
+    buffer
+        .lock()
+        .map(|held| String::from_utf8_lossy(&held).into_owned())
+        .unwrap_or_default()
 }
 
-fn run_cmd(cwd: &Path, cmd: &[String], timeout: Duration, env: &[(&str, PathBuf)], cancel: Option<&AtomicBool>) -> Ran {
+fn run_cmd(
+    cwd: &Path,
+    cmd: &[String],
+    timeout: Duration,
+    env: &[(&str, PathBuf)],
+    cancel: Option<&AtomicBool>,
+) -> Ran {
     let failed = |trace: String, not_installed: bool, unsupported_env: Option<String>| Ran {
         success: false,
         output: String::new(),
@@ -430,19 +633,34 @@ fn run_cmd(cwd: &Path, cmd: &[String], timeout: Duration, env: &[(&str, PathBuf)
         not_installed,
         unsupported_env,
     };
-    if cmd.is_empty() { return failed("empty test command".into(), false, None); }
+    if cmd.is_empty() {
+        return failed("empty test command".into(), false, None);
+    }
     let mut command = Command::new(program(&cmd[0]));
-    command.args(&cmd[1..]).current_dir(cwd).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
-    for (key, value) in env { command.env(key, value); }
+    command
+        .args(&cmd[1..])
+        .current_dir(cwd)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    for (key, value) in env {
+        command.env(key, value);
+    }
     crate::killtree::prepare(&mut command);
     let mut child = match command.spawn() {
         Ok(child) => child,
         Err(err) => {
             let not_installed = err.kind() == ErrorKind::NotFound;
-            let unsupported = matches!(err.kind(), ErrorKind::PermissionDenied | ErrorKind::Unsupported)
-                .then(|| format!("could not execute {}: {err}", cmd[0]));
+            let unsupported = matches!(
+                err.kind(),
+                ErrorKind::PermissionDenied | ErrorKind::Unsupported
+            )
+            .then(|| format!("could not execute {}: {err}", cmd[0]));
             return failed(
-                format!("could not start {}: {err}. Pass test_cmd or set it in .trammel.json", cmd[0]),
+                format!(
+                    "could not start {}: {err}. Pass test_cmd or set it in .trammel.json",
+                    cmd[0]
+                ),
                 not_installed,
                 unsupported,
             );
@@ -463,9 +681,24 @@ fn run_cmd(cwd: &Path, cmd: &[String], timeout: Duration, env: &[(&str, PathBuf)
             let _ = child.kill();
             let _ = child.wait();
             join_briefly(out_reader, err_reader);
-            let why = if cancelled { "cancelled by cancel_job".to_string() } else { format!("test command exceeded {}s and was stopped with every process it started", timeout.as_secs()) };
+            let why = if cancelled {
+                "cancelled by cancel_job".to_string()
+            } else {
+                format!(
+                    "test command exceeded {}s and was stopped with every process it started",
+                    timeout.as_secs()
+                )
+            };
             let trace = format!("{why}\n{}", text_of(&stderr));
-            return Ran { success: false, output: text_of(&stdout), trace, timed_out: !cancelled, cancelled, not_installed: false, unsupported_env: None };
+            return Ran {
+                success: false,
+                output: text_of(&stdout),
+                trace,
+                timed_out: !cancelled,
+                cancelled,
+                not_installed: false,
+                unsupported_env: None,
+            };
         }
         match child.try_wait() {
             Ok(Some(status)) => {
@@ -473,7 +706,15 @@ fn run_cmd(cwd: &Path, cmd: &[String], timeout: Duration, env: &[(&str, PathBuf)
                 // hold the pipes open (and the readers with them): stop it.
                 tree.stop();
                 join_briefly(out_reader, err_reader);
-                return Ran { success: status.success(), output: text_of(&stdout), trace: text_of(&stderr), timed_out: false, cancelled: false, not_installed: false, unsupported_env: None };
+                return Ran {
+                    success: status.success(),
+                    output: text_of(&stdout),
+                    trace: text_of(&stderr),
+                    timed_out: false,
+                    cancelled: false,
+                    not_installed: false,
+                    unsupported_env: None,
+                };
             }
             Ok(None) => std::thread::sleep(Duration::from_millis(5)),
             Err(err) => {
@@ -491,24 +732,34 @@ fn join_briefly(out: std::thread::JoinHandle<()>, err: std::thread::JoinHandle<(
     while Instant::now() < until && !(out.is_finished() && err.is_finished()) {
         std::thread::sleep(Duration::from_millis(5));
     }
-    if out.is_finished() { let _ = out.join(); }
-    if err.is_finished() { let _ = err.join(); }
+    if out.is_finished() {
+        let _ = out.join();
+    }
+    if err.is_finished() {
+        let _ = err.join();
+    }
 }
 
 fn cap_text(text: &str, cap: usize, full: bool) -> (String, bool) {
-    if full || text.len() <= cap { return (text.to_string(), false); }
+    if full || text.len() <= cap {
+        return (text.to_string(), false);
+    }
     let head = cap / 2;
     let tail = cap - head;
     let mut out = text.chars().take(head).collect::<String>();
     out.push_str("\n…\n");
     let chars: Vec<char> = text.chars().collect();
-    if chars.len() > tail { out.extend(chars[chars.len() - tail..].iter()); }
+    if chars.len() > tail {
+        out.extend(chars[chars.len() - tail..].iter());
+    }
     (out, true)
 }
 
 /// True when every edit passes the bracket check.
 pub fn preflight_ok(edits: &[(String, String)]) -> bool {
-    edits.iter().all(|(path, content)| bracket_errors(path.rsplit('.').next().unwrap_or(""), content).is_empty())
+    edits.iter().all(|(path, content)| {
+        bracket_errors(path.rsplit('.').next().unwrap_or(""), content).is_empty()
+    })
 }
 
 fn preflight(edits: &[(String, String)]) -> Value {
@@ -521,7 +772,10 @@ fn preflight(edits: &[(String, String)]) -> Value {
     }
     crate::canon::obj(vec![
         ("ok", Value::Bool(issues.is_empty())),
-        ("issues", Value::Array(issues.into_iter().map(Value::String).collect())),
+        (
+            "issues",
+            Value::Array(issues.into_iter().map(Value::String).collect()),
+        ),
     ])
 }
 
@@ -540,14 +794,32 @@ fn static_analysis(edits: &[(String, String)]) -> Value {
         }
     }
     crate::canon::obj(vec![
-        ("confidence", Value::Float((score.max(0.0) * 100.0).round() / 100.0)),
-        ("warnings", Value::Array(warnings.into_iter().map(Value::String).collect())),
-        ("edited_files", Value::Array(edits.iter().map(|(p, _)| Value::string(p.clone())).collect())),
+        (
+            "confidence",
+            Value::Float((score.max(0.0) * 100.0).round() / 100.0),
+        ),
+        (
+            "warnings",
+            Value::Array(warnings.into_iter().map(Value::String).collect()),
+        ),
+        (
+            "edited_files",
+            Value::Array(
+                edits
+                    .iter()
+                    .map(|(p, _)| Value::string(p.clone()))
+                    .collect(),
+            ),
+        ),
     ])
 }
 
 fn fail(message: &str, static_analysis: Value, preflight: Value) -> Value {
-    let ledger_entries = vec![LedgerEntry::new("trammel_verify", LedgerStatus::Fail, message)];
+    let ledger_entries = vec![LedgerEntry::new(
+        "trammel_verify",
+        LedgerStatus::Fail,
+        message,
+    )];
     crate::canon::obj(vec![
         ("success", Value::Bool(false)),
         ("score", Value::Float(0.0)),
@@ -559,7 +831,9 @@ fn fail(message: &str, static_analysis: Value, preflight: Value) -> Value {
     ])
 }
 
-pub fn default_cap() -> usize { DEFAULT_CAP }
+pub fn default_cap() -> usize {
+    DEFAULT_CAP
+}
 
 #[cfg(test)]
 mod tests {
@@ -567,7 +841,8 @@ mod tests {
     use std::fs;
 
     fn scratch(tag: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("trammel-harness-{tag}-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("trammel-harness-{tag}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         dir
@@ -578,13 +853,32 @@ mod tests {
         let dir = scratch("preflight");
         std::fs::write(dir.join("ok.py"), "x = 1\n").unwrap();
         let broken = vec![("ok.py".to_string(), "def f(:\n    pass\n".to_string())];
-        let verdict = verify(&VerifyRequest { edits: broken, ..VerifyRequest::new(dir.clone(), no_op_cmd(), Duration::from_secs(20)) });
-        assert_eq!(crate::canon::get(&verdict, "success").and_then(crate::canon::as_bool), Some(false), "{}", crate::canon::stable(&verdict));
-        assert!(crate::canon::stable(crate::canon::get(&verdict, "preflight").unwrap()).contains("ok.py: line 1: '(' is never closed"));
+        let verdict = verify(&VerifyRequest {
+            edits: broken,
+            ..VerifyRequest::new(dir.clone(), no_op_cmd(), Duration::from_secs(20))
+        });
+        assert_eq!(
+            crate::canon::get(&verdict, "success").and_then(crate::canon::as_bool),
+            Some(false),
+            "{}",
+            crate::canon::stable(&verdict)
+        );
+        assert!(
+            crate::canon::stable(crate::canon::get(&verdict, "preflight").unwrap())
+                .contains("ok.py: line 1: '(' is never closed")
+        );
         // The same command passes once the edit is fixed.
         let fixed = vec![("ok.py".to_string(), "def f():\n    pass\n".to_string())];
-        let verdict = verify(&VerifyRequest { edits: fixed, ..VerifyRequest::new(dir.clone(), no_op_cmd(), Duration::from_secs(20)) });
-        assert_eq!(crate::canon::get(&verdict, "success").and_then(crate::canon::as_bool), Some(true), "{}", crate::canon::stable(&verdict));
+        let verdict = verify(&VerifyRequest {
+            edits: fixed,
+            ..VerifyRequest::new(dir.clone(), no_op_cmd(), Duration::from_secs(20))
+        });
+        assert_eq!(
+            crate::canon::get(&verdict, "success").and_then(crate::canon::as_bool),
+            Some(true),
+            "{}",
+            crate::canon::stable(&verdict)
+        );
         crate::workspace::forget(&dir);
         let _ = fs::remove_dir_all(&dir);
     }
@@ -601,7 +895,11 @@ mod tests {
         while let Some(dir) = stack.pop() {
             for entry in fs::read_dir(&dir).unwrap().flatten() {
                 let path = entry.path();
-                if path.is_dir() { stack.push(path); } else { out.push(crate::walk::rel_slash(&path, root)); }
+                if path.is_dir() {
+                    stack.push(path);
+                } else {
+                    out.push(crate::walk::rel_slash(&path, root));
+                }
             }
         }
         out.sort();
@@ -611,16 +909,48 @@ mod tests {
     #[test]
     fn verify_copies_what_git_would_commit_and_skips_ignored_files() {
         let src = scratch("gitcopy-src");
-        let run = |args: &[&str]| assert!(Command::new("git").arg("-C").arg(&src).args(args).output().unwrap().status.success(), "git {args:?}");
+        let run = |args: &[&str]| {
+            assert!(
+                Command::new("git")
+                    .arg("-C")
+                    .arg(&src)
+                    .args(args)
+                    .output()
+                    .unwrap()
+                    .status
+                    .success(),
+                "git {args:?}"
+            )
+        };
         run(&["init", "-q"]);
         fs::write(src.join(".gitignore"), "gallery-full/\n*.log\n").unwrap();
-        for rel in ["src/lib.rs", "gallery-full/shot_001.png", "run.log", "notes/new_untracked.md", ".trammel/store"] { write(&src, rel); }
+        for rel in [
+            "src/lib.rs",
+            "gallery-full/shot_001.png",
+            "run.log",
+            "notes/new_untracked.md",
+            ".trammel/store",
+        ] {
+            write(&src, rel);
+        }
         run(&["add", ".gitignore", "src/lib.rs"]);
         let files = crate::workspace::git_files(&src).expect("a git work tree");
-        assert_eq!(files, vec![".gitignore", ".trammel/store", "notes/new_untracked.md", "src/lib.rs"]);
+        assert_eq!(
+            files,
+            vec![
+                ".gitignore",
+                ".trammel/store",
+                "notes/new_untracked.md",
+                "src/lib.rs"
+            ]
+        );
         let dst = scratch("gitcopy-dst");
         crate::workspace::copy_files(&src, &dst, &crate::workspace::project_files(&src)).unwrap();
-        assert_eq!(listed(&dst), vec![".gitignore", "notes/new_untracked.md", "src/lib.rs"], "ignored files, .git and the store stay behind");
+        assert_eq!(
+            listed(&dst),
+            vec![".gitignore", "notes/new_untracked.md", "src/lib.rs"],
+            "ignored files, .git and the store stay behind"
+        );
         let _ = fs::remove_dir_all(&src);
         let _ = fs::remove_dir_all(&dst);
     }
@@ -628,7 +958,15 @@ mod tests {
     #[test]
     fn outside_git_the_whole_tree_is_copied_minus_generated_dirs() {
         let src = scratch("walkcopy-src");
-        for rel in ["src/lib.rs", "target/debug/big.bin", "node_modules/x/index.js", "data/table.csv", ".trammel/store"] { write(&src, rel); }
+        for rel in [
+            "src/lib.rs",
+            "target/debug/big.bin",
+            "node_modules/x/index.js",
+            "data/table.csv",
+            ".trammel/store",
+        ] {
+            write(&src, rel);
+        }
         let dst = scratch("walkcopy-dst");
         crate::workspace::copy_files(&src, &dst, &crate::workspace::project_files(&src)).unwrap();
         assert_eq!(listed(&dst), vec!["data/table.csv", "src/lib.rs"]);
@@ -642,18 +980,29 @@ mod tests {
         let store = dir.join("Microsoft").join("WindowsApps");
         let real = dir.join("Python313");
         let node = dir.join("nodejs");
-        for d in [&store, &real, &node] { fs::create_dir_all(d).unwrap(); }
+        for d in [&store, &real, &node] {
+            fs::create_dir_all(d).unwrap();
+        }
         fs::write(store.join("python3.exe"), b"").unwrap();
         fs::write(store.join("python.exe"), b"").unwrap();
         fs::write(real.join("python.exe"), b"").unwrap();
         fs::write(node.join("npm.cmd"), b"").unwrap();
         let path = std::env::join_paths([&store, &real, &node]).unwrap();
         let ext = ".COM;.EXE;.BAT;.CMD";
-        assert_eq!(find_program("npm", Some(&path), ext), Some((node.join("npm.cmd"), false)));
+        assert_eq!(
+            find_program("npm", Some(&path), ext),
+            Some((node.join("npm.cmd"), false))
+        );
         // A real install later on PATH wins over the alias earlier on PATH.
-        assert_eq!(find_program("python", Some(&path), ext), Some((real.join("python.exe"), false)));
+        assert_eq!(
+            find_program("python", Some(&path), ext),
+            Some((real.join("python.exe"), false))
+        );
         // Only the alias exists: it is returned and marked.
-        assert_eq!(find_program("python3", Some(&path), ext), Some((store.join("python3.exe"), true)));
+        assert_eq!(
+            find_program("python3", Some(&path), ext),
+            Some((store.join("python3.exe"), true))
+        );
         assert_eq!(find_program("cargo", Some(&path), ext), None);
         assert_eq!(find_program("npm.cmd", Some(&path), ext), None);
         assert_eq!(find_program("bin/npm", Some(&path), ext), None);
@@ -665,12 +1014,32 @@ mod tests {
     fn large_test_output_does_not_stall_until_the_timeout() {
         let dir = scratch("big");
         fs::write(dir.join("big.txt"), "x".repeat(2 << 20)).unwrap();
-        let cat: Vec<String> = if cfg!(windows) { vec!["cmd".into(), "/C".into(), "type big.txt".into()] } else { vec!["cat".into(), "big.txt".into()] };
+        let cat: Vec<String> = if cfg!(windows) {
+            vec!["cmd".into(), "/C".into(), "type big.txt".into()]
+        } else {
+            vec!["cat".into(), "big.txt".into()]
+        };
         let started = Instant::now();
-        let verdict = verify(&VerifyRequest::new(dir.clone(), cat, Duration::from_secs(20)));
-        assert!(started.elapsed() < Duration::from_secs(15), "verify stalled for {:?}", started.elapsed());
-        assert_eq!(crate::canon::get(&verdict, "success").and_then(crate::canon::as_bool), Some(true), "{}", crate::canon::stable(&verdict));
-        assert_eq!(crate::canon::get(&verdict, "truncated").and_then(crate::canon::as_bool), Some(true));
+        let verdict = verify(&VerifyRequest::new(
+            dir.clone(),
+            cat,
+            Duration::from_secs(20),
+        ));
+        assert!(
+            started.elapsed() < Duration::from_secs(15),
+            "verify stalled for {:?}",
+            started.elapsed()
+        );
+        assert_eq!(
+            crate::canon::get(&verdict, "success").and_then(crate::canon::as_bool),
+            Some(true),
+            "{}",
+            crate::canon::stable(&verdict)
+        );
+        assert_eq!(
+            crate::canon::get(&verdict, "truncated").and_then(crate::canon::as_bool),
+            Some(true)
+        );
         crate::workspace::forget(&dir);
         let _ = fs::remove_dir_all(&dir);
     }
@@ -678,8 +1047,17 @@ mod tests {
     #[test]
     fn default_commands_start_on_this_os() {
         let dir = scratch("noop");
-        let verdict = verify(&VerifyRequest::new(dir.clone(), no_op_cmd(), Duration::from_secs(20)));
-        assert_eq!(crate::canon::get(&verdict, "success").and_then(crate::canon::as_bool), Some(true), "{}", crate::canon::stable(&verdict));
+        let verdict = verify(&VerifyRequest::new(
+            dir.clone(),
+            no_op_cmd(),
+            Duration::from_secs(20),
+        ));
+        assert_eq!(
+            crate::canon::get(&verdict, "success").and_then(crate::canon::as_bool),
+            Some(true),
+            "{}",
+            crate::canon::stable(&verdict)
+        );
         crate::workspace::forget(&dir);
         let _ = fs::remove_dir_all(&dir);
     }
@@ -690,7 +1068,9 @@ mod tests {
         let store = dir.join("Microsoft").join("WindowsApps");
         let real = dir.join("Python313");
         let launcher = dir.join("Windows");
-        for d in [&store, &real, &launcher] { fs::create_dir_all(d).unwrap(); }
+        for d in [&store, &real, &launcher] {
+            fs::create_dir_all(d).unwrap();
+        }
         fs::write(store.join("python3.exe"), b"").unwrap();
         fs::write(store.join("python.exe"), b"").unwrap();
         let ext = ".COM;.EXE;.BAT;.CMD";
@@ -698,7 +1078,10 @@ mod tests {
         assert_eq!(windows_python(Some(&only_alias), ext), vec!["python3"]);
         fs::write(launcher.join("py.exe"), b"").unwrap();
         let alias_and_launcher = std::env::join_paths([&store, &launcher]).unwrap();
-        assert_eq!(windows_python(Some(&alias_and_launcher), ext), vec!["py", "-3"]);
+        assert_eq!(
+            windows_python(Some(&alias_and_launcher), ext),
+            vec!["py", "-3"]
+        );
         fs::write(real.join("python.exe"), b"").unwrap();
         let everything = std::env::join_paths([&store, &launcher, &real]).unwrap();
         assert_eq!(windows_python(Some(&everything), ext), vec!["python"]);
@@ -711,7 +1094,11 @@ mod tests {
         if cfg!(windows) {
             vec!["cmd".into(), "/C".into(), format!("echo started & powershell -NoProfile -NonInteractive -Command Start-Sleep -Seconds {secs}")]
         } else {
-            vec!["sh".into(), "-c".into(), format!("echo started; sleep {secs}")]
+            vec![
+                "sh".into(),
+                "-c".into(),
+                format!("echo started; sleep {secs}"),
+            ]
         }
     }
 
@@ -719,16 +1106,53 @@ mod tests {
     fn a_timeout_says_so_with_the_time_and_how_to_raise_it() {
         let dir = scratch("timeout");
         let started = Instant::now();
-        let verdict = verify(&VerifyRequest::new(dir.clone(), slow(20), Duration::from_secs(1)));
-        assert!(started.elapsed() < Duration::from_secs(15), "{:?}", started.elapsed());
+        let verdict = verify(&VerifyRequest::new(
+            dir.clone(),
+            slow(20),
+            Duration::from_secs(1),
+        ));
+        assert!(
+            started.elapsed() < Duration::from_secs(15),
+            "{:?}",
+            started.elapsed()
+        );
         let get = |k: &str| crate::canon::get(&verdict, k).cloned();
-        assert_eq!(get("success").and_then(|v| crate::canon::as_bool(&v)), Some(false));
-        assert_eq!(get("timed_out").and_then(|v| crate::canon::as_bool(&v)), Some(true), "{}", crate::canon::stable(&verdict));
-        assert_eq!(get("timeout_s").and_then(|v| crate::canon::as_i64(&v)), Some(1));
-        assert!(get("elapsed_s").and_then(|v| crate::canon::as_f64(&v)).unwrap() >= 1.0);
-        let hint = get("hint").and_then(|v| crate::canon::as_str(&v).map(String::from)).unwrap();
-        assert!(hint.contains("timeout_s") && hint.contains("verify_timeout_s") && hint.contains("21600"), "{hint}");
-        assert!(get("output").and_then(|v| crate::canon::as_str(&v).map(String::from)).unwrap().contains("started"), "output printed before the timeout is kept");
+        assert_eq!(
+            get("success").and_then(|v| crate::canon::as_bool(&v)),
+            Some(false)
+        );
+        assert_eq!(
+            get("timed_out").and_then(|v| crate::canon::as_bool(&v)),
+            Some(true),
+            "{}",
+            crate::canon::stable(&verdict)
+        );
+        assert_eq!(
+            get("timeout_s").and_then(|v| crate::canon::as_i64(&v)),
+            Some(1)
+        );
+        assert!(
+            get("elapsed_s")
+                .and_then(|v| crate::canon::as_f64(&v))
+                .unwrap()
+                >= 1.0
+        );
+        let hint = get("hint")
+            .and_then(|v| crate::canon::as_str(&v).map(String::from))
+            .unwrap();
+        assert!(
+            hint.contains("timeout_s")
+                && hint.contains("verify_timeout_s")
+                && hint.contains("21600"),
+            "{hint}"
+        );
+        assert!(
+            get("output")
+                .and_then(|v| crate::canon::as_str(&v).map(String::from))
+                .unwrap()
+                .contains("started"),
+            "output printed before the timeout is kept"
+        );
         crate::workspace::forget(&dir);
         let _ = fs::remove_dir_all(&dir);
     }
@@ -742,15 +1166,25 @@ mod tests {
                 format!("$p = Start-Process -FilePath powershell -ArgumentList '-NoProfile','-NonInteractive','-Command','Start-Sleep 60' -WindowStyle Hidden -PassThru; Set-Content -Path '{}' -Value $p.Id{wait}", pid.display())]
         } else {
             let wait = if stay { "; wait" } else { "" };
-            vec!["sh".into(), "-c".into(), format!("sleep 60 & echo $! > '{}'{wait}", pid.display())]
+            vec![
+                "sh".into(),
+                "-c".into(),
+                format!("sleep 60 & echo $! > '{}'{wait}", pid.display()),
+            ]
         }
     }
 
     fn gone_soon(pid_file: &Path) -> bool {
-        let pid: u32 = fs::read_to_string(pid_file).unwrap_or_default().trim().parse().unwrap_or_else(|_| panic!("no pid in {}", pid_file.display()));
+        let pid: u32 = fs::read_to_string(pid_file)
+            .unwrap_or_default()
+            .trim()
+            .parse()
+            .unwrap_or_else(|_| panic!("no pid in {}", pid_file.display()));
         let until = Instant::now() + Duration::from_secs(5);
         while Instant::now() < until {
-            if !crate::killtree::alive(pid) { return true; }
+            if !crate::killtree::alive(pid) {
+                return true;
+            }
             std::thread::sleep(Duration::from_millis(50));
         }
         false
@@ -762,32 +1196,73 @@ mod tests {
         // Times out: the sleeper the command started is stopped too. The
         // limit leaves a cold PowerShell on a CI runner time to start it.
         let pid = dir.join("timeout.pid");
-        let verdict = verify(&VerifyRequest::new(dir.clone(), spawner(&pid, true), Duration::from_secs(if cfg!(windows) { 25 } else { 4 })));
-        assert_eq!(crate::canon::get(&verdict, "timed_out").and_then(crate::canon::as_bool), Some(true), "{}", crate::canon::stable(&verdict));
-        assert!(gone_soon(&pid), "the timed-out command's child is still running");
+        let verdict = verify(&VerifyRequest::new(
+            dir.clone(),
+            spawner(&pid, true),
+            Duration::from_secs(if cfg!(windows) { 25 } else { 4 }),
+        ));
+        assert_eq!(
+            crate::canon::get(&verdict, "timed_out").and_then(crate::canon::as_bool),
+            Some(true),
+            "{}",
+            crate::canon::stable(&verdict)
+        );
+        assert!(
+            gone_soon(&pid),
+            "the timed-out command's child is still running"
+        );
         // Cancelled.
         let pid = dir.join("cancel.pid");
         let flag = Arc::new(AtomicBool::new(false));
-        let request = VerifyRequest { cancel: Some(Arc::clone(&flag)), ..VerifyRequest::new(dir.clone(), spawner(&pid, true), Duration::from_secs(60)) };
+        let request = VerifyRequest {
+            cancel: Some(Arc::clone(&flag)),
+            ..VerifyRequest::new(dir.clone(), spawner(&pid, true), Duration::from_secs(60))
+        };
         let file = pid.clone();
         let setter = std::thread::spawn(move || {
             let until = Instant::now() + Duration::from_secs(50);
-            while !file.is_file() && Instant::now() < until { std::thread::sleep(Duration::from_millis(50)); }
+            while !file.is_file() && Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(50));
+            }
             std::thread::sleep(Duration::from_millis(300));
             flag.store(true, Ordering::Relaxed);
         });
         let verdict = verify(&request);
         setter.join().unwrap();
-        assert_eq!(crate::canon::get(&verdict, "cancelled").and_then(crate::canon::as_bool), Some(true), "{}", crate::canon::stable(&verdict));
-        assert!(gone_soon(&pid), "the cancelled command's child is still running");
+        assert_eq!(
+            crate::canon::get(&verdict, "cancelled").and_then(crate::canon::as_bool),
+            Some(true),
+            "{}",
+            crate::canon::stable(&verdict)
+        );
+        assert!(
+            gone_soon(&pid),
+            "the cancelled command's child is still running"
+        );
         // Ends at once but leaves a process in the background: the run
         // answers without waiting for it, and the process is stopped.
         let pid = dir.join("left.pid");
         let started = Instant::now();
-        let verdict = verify(&VerifyRequest::new(dir.clone(), spawner(&pid, false), Duration::from_secs(60)));
-        assert!(started.elapsed() < Duration::from_secs(30), "{:?}", started.elapsed());
-        assert_eq!(crate::canon::get(&verdict, "success").and_then(crate::canon::as_bool), Some(true), "{}", crate::canon::stable(&verdict));
-        assert!(gone_soon(&pid), "a process the command left behind is still running");
+        let verdict = verify(&VerifyRequest::new(
+            dir.clone(),
+            spawner(&pid, false),
+            Duration::from_secs(60),
+        ));
+        assert!(
+            started.elapsed() < Duration::from_secs(30),
+            "{:?}",
+            started.elapsed()
+        );
+        assert_eq!(
+            crate::canon::get(&verdict, "success").and_then(crate::canon::as_bool),
+            Some(true),
+            "{}",
+            crate::canon::stable(&verdict)
+        );
+        assert!(
+            gone_soon(&pid),
+            "a process the command left behind is still running"
+        );
         crate::workspace::forget(&dir);
         let _ = fs::remove_dir_all(&dir);
     }
@@ -796,13 +1271,24 @@ mod tests {
     fn a_cancel_flag_stops_the_command() {
         let dir = scratch("cancel");
         let flag = Arc::new(AtomicBool::new(false));
-        let request = VerifyRequest { cancel: Some(Arc::clone(&flag)), ..VerifyRequest::new(dir.clone(), slow(20), Duration::from_secs(60)) };
-        let setter = std::thread::spawn(move || { std::thread::sleep(Duration::from_millis(500)); flag.store(true, Ordering::Relaxed); });
+        let request = VerifyRequest {
+            cancel: Some(Arc::clone(&flag)),
+            ..VerifyRequest::new(dir.clone(), slow(20), Duration::from_secs(60))
+        };
+        let setter = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(500));
+            flag.store(true, Ordering::Relaxed);
+        });
         let started = Instant::now();
         let verdict = verify(&request);
         setter.join().unwrap();
         assert!(started.elapsed() < Duration::from_secs(15));
-        assert_eq!(crate::canon::get(&verdict, "cancelled").and_then(crate::canon::as_bool), Some(true), "{}", crate::canon::stable(&verdict));
+        assert_eq!(
+            crate::canon::get(&verdict, "cancelled").and_then(crate::canon::as_bool),
+            Some(true),
+            "{}",
+            crate::canon::stable(&verdict)
+        );
         assert!(crate::canon::get(&verdict, "timed_out").is_none());
         crate::workspace::forget(&dir);
         let _ = fs::remove_dir_all(&dir);
@@ -812,23 +1298,71 @@ mod tests {
     fn cargo_builds_in_a_reused_target_dir() {
         let dir = scratch("target");
         fs::write(dir.join("Cargo.toml"), "[package]\nname = \"x\"\n").unwrap();
-        let show: Vec<String> = if cfg!(windows) { vec!["cmd".into(), "/C".into(), "echo %CARGO_TARGET_DIR%".into()] } else { vec!["sh".into(), "-c".into(), "echo $CARGO_TARGET_DIR".into()] };
-        let first = verify(&VerifyRequest::new(dir.clone(), show.clone(), Duration::from_secs(20)));
-        let second = verify(&VerifyRequest::new(dir.clone(), show, Duration::from_secs(20)));
-        let target = |v: &Value| crate::canon::get(v, "output").and_then(crate::canon::as_str).unwrap().trim().to_string();
-        assert!(target(&first).ends_with('b'), "{}", crate::canon::stable(&first));
-        assert_eq!(target(&first), target(&second), "the same target dir both times");
+        let show: Vec<String> = if cfg!(windows) {
+            vec!["cmd".into(), "/C".into(), "echo %CARGO_TARGET_DIR%".into()]
+        } else {
+            vec!["sh".into(), "-c".into(), "echo $CARGO_TARGET_DIR".into()]
+        };
+        let first = verify(&VerifyRequest::new(
+            dir.clone(),
+            show.clone(),
+            Duration::from_secs(20),
+        ));
+        let second = verify(&VerifyRequest::new(
+            dir.clone(),
+            show,
+            Duration::from_secs(20),
+        ));
+        let target = |v: &Value| {
+            crate::canon::get(v, "output")
+                .and_then(crate::canon::as_str)
+                .unwrap()
+                .trim()
+                .to_string()
+        };
+        assert!(
+            target(&first).ends_with('b'),
+            "{}",
+            crate::canon::stable(&first)
+        );
+        assert_eq!(
+            target(&first),
+            target(&second),
+            "the same target dir both times"
+        );
         let copy = crate::canon::get(&second, "copy").unwrap();
-        assert_eq!(crate::canon::get(copy, "files_written").and_then(crate::canon::as_i64), Some(0));
-        assert_eq!(crate::canon::get(copy, "reused").and_then(crate::canon::as_bool), Some(true));
+        assert_eq!(
+            crate::canon::get(copy, "files_written").and_then(crate::canon::as_i64),
+            Some(0)
+        );
+        assert_eq!(
+            crate::canon::get(copy, "reused").and_then(crate::canon::as_bool),
+            Some(true)
+        );
         // The reply says where the copy is and how deep a build goes in it.
-        let path = crate::canon::get(copy, "path").and_then(crate::canon::as_str).unwrap();
-        assert_eq!(crate::canon::get(copy, "target").and_then(crate::canon::as_str), Some(target(&second).as_str()));
-        let longest = crate::canon::get(copy, "longest_path").and_then(crate::canon::as_i64).unwrap() as usize;
+        let path = crate::canon::get(copy, "path")
+            .and_then(crate::canon::as_str)
+            .unwrap();
+        assert_eq!(
+            crate::canon::get(copy, "target").and_then(crate::canon::as_str),
+            Some(target(&second).as_str())
+        );
+        let longest = crate::canon::get(copy, "longest_path")
+            .and_then(crate::canon::as_i64)
+            .unwrap() as usize;
         let incremental = crate::pathlen::chars(Path::new(&target(&second))) + "/debug/incremental/x-xxxxxxxxxxxxx/s-xxxxxxxxxx-xxxxxxx-xxxxxxxxxxxxxxxxxxxxxxxxx/xxxxxxxxxxxxxxxxxxxxxxxxx.pre-lto.bc".len();
-        assert_eq!(longest, incremental, "a cargo project counts cargo's incremental files ({path})");
-        assert_eq!(crate::canon::stable(crate::canon::get(&second, "left_behind").unwrap()), r#"{"created":0,"deleted":0,"modified":0}"#);
-        assert_eq!(crate::canon::get(&second, "source").and_then(crate::canon::as_str), Some("working_tree"));
+        assert_eq!(
+            longest, incremental,
+            "a cargo project counts cargo's incremental files ({path})"
+        );
+        assert_eq!(
+            crate::canon::stable(crate::canon::get(&second, "left_behind").unwrap()),
+            r#"{"created":0,"deleted":0,"modified":0}"#
+        );
+        assert_eq!(
+            crate::canon::get(&second, "source").and_then(crate::canon::as_str),
+            Some("working_tree")
+        );
         crate::workspace::forget(&dir);
         let _ = fs::remove_dir_all(&dir);
     }

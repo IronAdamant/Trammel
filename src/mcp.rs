@@ -4,16 +4,22 @@
 use crate::canon::stable;
 use crate::contract::{self, Failure};
 use crate::groups::{self, Switches};
-use std::time::SystemTime;
 use crate::json::{self, Value};
 use crate::tools;
 use std::io::{self, BufRead, Write};
 use std::path::PathBuf;
+use std::time::SystemTime;
 
 /// Every published MCP revision this server answers. `initialize` echoes the
 /// client's version when it is listed here; the tool calls it uses mean the
 /// same thing in all of them (fields a revision lacks are ignored by clients).
-pub const PROTOCOLS: &[&str] = &["2026-07-28", "2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
+pub const PROTOCOLS: &[&str] = &[
+    "2026-07-28",
+    "2025-11-25",
+    "2025-06-18",
+    "2025-03-26",
+    "2024-11-05",
+];
 
 pub(crate) const INSTRUCTIONS: &str = "Trammel answers two questions. Does this commit pass? Before a push, a merge or a hand-back, call verify_step with ref: \"HEAD\" (no ref tests the working tree as it is now); no plan is needed. It runs the tests in a clean copy, never in your tree, and keeps a receipt keyed by the exact tree, the command and the environment. Asked again for the same tree it answers at once from the receipt and says when it ran; rerun: true runs it again. Put the reply's evidence string in a claim. A reviewer calls find_receipt to see whether a suite passed on a commit, without running anything. A long run blocks until it ends (the host moves it to the background); pass waitSeconds for an early job_id, then call job_status once. In what order must several files change? start_plan saves a plan in dependency order with each step's id; verify_step with plan_id and step_id stores each outcome; complete_plan with verify: true and note closes it. To hand off mid-plan, add_note what is left. The next agent calls resume with the plan_id: it returns the notes and the next step. get_constraints lists rules earlier agents recorded. get_recipe returns a plan that worked for a similar goal. TRAMMEL_MCP_SURFACE=all adds claim_step, available_steps and record_steps for several agents on one plan.";
 
@@ -45,18 +51,34 @@ pub fn serve(store: Option<PathBuf>) -> Result<(), String> {
         calls.retain(|call| !call.is_finished());
         let n = match reader.read_line(&mut line) {
             Ok(n) => n,
-            Err(err) => { shut_down(calls); return Err(err.to_string()); }
+            Err(err) => {
+                shut_down(calls);
+                return Err(err.to_string());
+            }
         };
-        if n == 0 { break; }
-        if line.trim().is_empty() { continue; }
+        if n == 0 {
+            break;
+        }
+        if line.trim().is_empty() {
+            continue;
+        }
         let message = match json::parse(line.trim()) {
             Ok(value) => value,
-            Err(_) => { reply_err(None, -32700, "parse error"); continue; }
+            Err(_) => {
+                reply_err(None, -32700, "parse error");
+                continue;
+            }
         };
         let id = crate::canon::get(&message, "id").cloned();
-        let method = crate::canon::get(&message, "method").and_then(crate::canon::as_str).unwrap_or("");
-        if id.is_none() { continue; }
-        let params = crate::canon::get(&message, "params").cloned().unwrap_or(Value::Object(vec![]));
+        let method = crate::canon::get(&message, "method")
+            .and_then(crate::canon::as_str)
+            .unwrap_or("");
+        if id.is_none() {
+            continue;
+        }
+        let params = crate::canon::get(&message, "params")
+            .cloned()
+            .unwrap_or(Value::Object(vec![]));
         // An agent may edit the agent-tools block mid-session. Re-read it when
         // it changed and tell the client before answering.
         if live.refresh(surface_all) {
@@ -67,12 +89,26 @@ pub fn serve(store: Option<PathBuf>) -> Result<(), String> {
         match method {
             "initialize" => reply(id, initialize(&params, switches, &view)),
             "server/discover" => reply(id, discover(&surface, switches, &view)),
-            "tools/list" => reply(id, crate::canon::obj(vec![("tools", Value::Array(catalogue(&surface, switches, &view)))])),
+            "tools/list" => reply(
+                id,
+                crate::canon::obj(vec![(
+                    "tools",
+                    Value::Array(catalogue(&surface, switches, &view)),
+                )]),
+            ),
             "tools/call" if runs_long(&params) => {
                 let (switches, store) = (switches.clone(), store.clone());
-                calls.push(std::thread::spawn(move || reply(id, tool_call(&params, store.as_deref(), telemetry, &switches, &view))));
+                calls.push(std::thread::spawn(move || {
+                    reply(
+                        id,
+                        tool_call(&params, store.as_deref(), telemetry, &switches, &view),
+                    )
+                }));
             }
-            "tools/call" => reply(id, tool_call(&params, store.as_deref(), telemetry, switches, &view)),
+            "tools/call" => reply(
+                id,
+                tool_call(&params, store.as_deref(), telemetry, switches, &view),
+            ),
             "ping" => reply(id, Value::Object(vec![])),
             _ => reply_err(id, -32601, "method not found"),
         }
@@ -85,11 +121,17 @@ pub fn serve(store: Option<PathBuf>) -> Result<(), String> {
 /// server still answers job_status, cancel_job and everything else
 /// meanwhile. Other calls run in the order they arrive.
 fn runs_long(params: &Value) -> bool {
-    let name = crate::canon::get(params, "name").and_then(crate::canon::as_str).unwrap_or("");
+    let name = crate::canon::get(params, "name")
+        .and_then(crate::canon::as_str)
+        .unwrap_or("");
     let args = crate::canon::get(params, "arguments");
     match name {
         "verify_step" | "verify_plan" | "job_status" => true,
-        "complete_plan" => args.and_then(|a| crate::canon::get(a, "verify")).and_then(crate::canon::as_bool) == Some(true),
+        "complete_plan" => {
+            args.and_then(|a| crate::canon::get(a, "verify"))
+                .and_then(crate::canon::as_bool)
+                == Some(true)
+        }
         _ => false,
     }
 }
@@ -98,7 +140,9 @@ fn runs_long(params: &Value) -> bool {
 /// outlives the server, then let the calls in flight answer.
 fn shut_down(calls: Vec<std::thread::JoinHandle<()>>) {
     crate::jobs::stop_all(std::time::Duration::from_secs(5));
-    for call in calls { let _ = call.join(); }
+    for call in calls {
+        let _ = call.join();
+    }
 }
 
 /// The tool groups in force: env vars (fixed for the session) plus the
@@ -118,7 +162,11 @@ fn config_path(root: &std::path::Path) -> PathBuf {
         a
     } else {
         let g = root.join("GEMINI.md");
-        if g.is_file() { g } else { a }
+        if g.is_file() {
+            g
+        } else {
+            a
+        }
     }
 }
 
@@ -134,7 +182,11 @@ impl LiveGroups {
             switches: Switches::default(),
         };
         live.stamp = live.stamp_now();
-        live.switches = Switches::resolve(live.env_tools.as_deref(), live.env_disable.as_deref(), &live.read())?;
+        live.switches = Switches::resolve(
+            live.env_tools.as_deref(),
+            live.env_disable.as_deref(),
+            &live.read(),
+        )?;
         Ok(live)
     }
 
@@ -145,7 +197,9 @@ impl LiveGroups {
     }
 
     fn read(&self) -> groups::AgentLines {
-        std::fs::read_to_string(&self.path).map(|text| groups::agent_lines(&text)).unwrap_or_default()
+        std::fs::read_to_string(&self.path)
+            .map(|text| groups::agent_lines(&text))
+            .unwrap_or_default()
     }
 
     /// Re-read AGENTS.md (or GEMINI.md fallback) if it appeared, switched, or changed.
@@ -155,12 +209,20 @@ impl LiveGroups {
         let stamp = std::fs::metadata(&next_path)
             .ok()
             .and_then(|m| Some((m.modified().ok()?, m.len())));
-        if next_path == self.path && stamp == self.stamp { return false; }
+        if next_path == self.path && stamp == self.stamp {
+            return false;
+        }
         self.path = next_path;
         self.stamp = stamp;
         // The env vars were checked at startup, so only file lines can be
         // wrong here, and those become warnings.
-        let Ok(next) = Switches::resolve(self.env_tools.as_deref(), self.env_disable.as_deref(), &self.read()) else { return false };
+        let Ok(next) = Switches::resolve(
+            self.env_tools.as_deref(),
+            self.env_disable.as_deref(),
+            &self.read(),
+        ) else {
+            return false;
+        };
         let changed = next.listing(surface_all) != self.switches.listing(surface_all);
         self.switches = next;
         changed
@@ -168,18 +230,27 @@ impl LiveGroups {
 }
 
 fn initialize(params: &Value, switches: &Switches, view: &crate::present::View) -> Value {
-    let requested = crate::canon::get(params, "protocolVersion").and_then(crate::canon::as_str).unwrap_or("2025-06-18");
-    let version = if PROTOCOLS.contains(&requested) { requested } else { "2025-11-25" };
+    let requested = crate::canon::get(params, "protocolVersion")
+        .and_then(crate::canon::as_str)
+        .unwrap_or("2025-06-18");
+    let version = if PROTOCOLS.contains(&requested) {
+        requested
+    } else {
+        "2025-11-25"
+    };
     crate::canon::obj(vec![
         ("protocolVersion", Value::string(version)),
         ("capabilities", capabilities(switches)),
         ("serverInfo", server_info()),
-        ("instructions", Value::string(match switches.instruction_lines() {
-            // Group lines only when a switch or an agent-tools block is in use,
-            // so the default reply stays as it was.
-            Some(lines) => format!("{}\n{lines}", view.text(INSTRUCTIONS)),
-            None => view.text(INSTRUCTIONS),
-        })),
+        (
+            "instructions",
+            Value::string(match switches.instruction_lines() {
+                // Group lines only when a switch or an agent-tools block is in use,
+                // so the default reply stays as it was.
+                Some(lines) => format!("{}\n{lines}", view.text(INSTRUCTIONS)),
+                None => view.text(INSTRUCTIONS),
+            }),
+        ),
     ])
 }
 
@@ -187,11 +258,17 @@ fn initialize(params: &Value, switches: &Switches, view: &crate::present::View) 
 /// agent-tools block at any time, and the client must honour the
 /// notification even if it connected before the block existed.
 fn capabilities(_switches: &Switches) -> Value {
-    crate::canon::obj(vec![("tools", crate::canon::obj(vec![("listChanged", Value::Bool(true))]))])
+    crate::canon::obj(vec![(
+        "tools",
+        crate::canon::obj(vec![("listChanged", Value::Bool(true))]),
+    )])
 }
 
 fn notify(method: &str) {
-    let body = crate::canon::obj(vec![("jsonrpc", Value::string("2.0")), ("method", Value::string(method))]);
+    let body = crate::canon::obj(vec![
+        ("jsonrpc", Value::string("2.0")),
+        ("method", Value::string(method)),
+    ]);
     println!("{}", stable(&body));
     let _ = io::stdout().flush();
 }
@@ -206,13 +283,25 @@ fn discover(surface: &str, switches: &Switches, view: &crate::present::View) -> 
 }
 
 fn server_info() -> Value {
-    crate::canon::obj(vec![("name", Value::string("trammel")), ("version", Value::string(crate::VERSION))])
+    crate::canon::obj(vec![
+        ("name", Value::string("trammel")),
+        ("version", Value::string(crate::VERSION)),
+    ])
 }
 
-pub(crate) fn catalogue(surface: &str, switches: &Switches, view: &crate::present::View) -> Vec<Value> {
+pub(crate) fn catalogue(
+    surface: &str,
+    switches: &Switches,
+    view: &crate::present::View,
+) -> Vec<Value> {
     tools::all_names()
         .into_iter()
-        .filter(|name| switches.listed(name, surface == "all" || surface == "full" || tools::PRIMARY.contains(name)))
+        .filter(|name| {
+            switches.listed(
+                name,
+                surface == "all" || surface == "full" || tools::PRIMARY.contains(name),
+            )
+        })
         .map(|name| {
             let mut schema = tool_schema(name);
             view.value(&mut schema);
@@ -225,20 +314,36 @@ fn tool_schema(name: &str) -> Value {
     let (read_only, destructive, _, _) = tools::hints(name);
     crate::canon::obj(vec![
         ("name", Value::string(name)),
-        ("description", Value::string(crate::catalogue::description(name))),
+        (
+            "description",
+            Value::string(crate::catalogue::description(name)),
+        ),
         ("inputSchema", crate::catalogue::input_schema(name)),
-        ("annotations", crate::canon::obj(vec![
-            ("readOnlyHint", Value::Bool(read_only)),
-            ("destructiveHint", Value::Bool(destructive)),
-            ("idempotentHint", Value::Bool(false)),
-            ("openWorldHint", Value::Bool(false)),
-        ])),
+        (
+            "annotations",
+            crate::canon::obj(vec![
+                ("readOnlyHint", Value::Bool(read_only)),
+                ("destructiveHint", Value::Bool(destructive)),
+                ("idempotentHint", Value::Bool(false)),
+                ("openWorldHint", Value::Bool(false)),
+            ]),
+        ),
     ])
 }
 
-pub(crate) fn tool_call(params: &Value, store: Option<&std::path::Path>, telemetry: bool, switches: &Switches, view: &crate::present::View) -> Value {
-    let name = crate::canon::get(params, "name").and_then(crate::canon::as_str).unwrap_or("");
-    let args = crate::canon::get(params, "arguments").cloned().unwrap_or(Value::Object(vec![]));
+pub(crate) fn tool_call(
+    params: &Value,
+    store: Option<&std::path::Path>,
+    telemetry: bool,
+    switches: &Switches,
+    view: &crate::present::View,
+) -> Value {
+    let name = crate::canon::get(params, "name")
+        .and_then(crate::canon::as_str)
+        .unwrap_or("");
+    let args = crate::canon::get(params, "arguments")
+        .cloned()
+        .unwrap_or(Value::Object(vec![]));
     if let Err(line) = switches.check_call(name) {
         return disabled(&line);
     }
@@ -246,9 +351,22 @@ pub(crate) fn tool_call(params: &Value, store: Option<&std::path::Path>, telemet
     match tools::call(name, &args, &cwd, store, telemetry) {
         Ok(mut value) => {
             if name == "status" {
-                if let Some(groups) = switches.summary() { crate::canon::insert(&mut value, "tool_groups", Value::string(groups)); }
+                if let Some(groups) = switches.summary() {
+                    crate::canon::insert(&mut value, "tool_groups", Value::string(groups));
+                }
                 if !switches.warnings().is_empty() {
-                    crate::canon::insert(&mut value, "tool_group_warnings", Value::Array(switches.warnings().iter().cloned().map(Value::String).collect()));
+                    crate::canon::insert(
+                        &mut value,
+                        "tool_group_warnings",
+                        Value::Array(
+                            switches
+                                .warnings()
+                                .iter()
+                                .cloned()
+                                .map(Value::String)
+                                .collect(),
+                        ),
+                    );
                 }
             }
             view.value(&mut value);
@@ -267,13 +385,21 @@ pub(crate) fn tool_call(params: &Value, store: Option<&std::path::Path>, telemet
 fn disabled(line: &str) -> Value {
     let failure = Failure::new("tool_disabled", line, "");
     crate::canon::obj(vec![
-        ("content", Value::Array(vec![crate::canon::obj(vec![("type", Value::string("text")), ("text", Value::string(line))])])),
+        (
+            "content",
+            Value::Array(vec![crate::canon::obj(vec![
+                ("type", Value::string("text")),
+                ("text", Value::string(line)),
+            ])]),
+        ),
         ("structuredContent", failure.value()),
         ("isError", Value::Bool(true)),
     ])
 }
 
-fn path_buf_from(path: &str) -> std::path::PathBuf { std::path::PathBuf::from(path) }
+fn path_buf_from(path: &str) -> std::path::PathBuf {
+    std::path::PathBuf::from(path)
+}
 
 /// MCP requires `structuredContent` to be an object, and SDK clients reject a
 /// bare array, so list results travel as `{"items": [...]}`.
@@ -284,7 +410,13 @@ pub fn content(value: Value, is_error: bool) -> Value {
     };
     let text = stable(&value);
     crate::canon::obj(vec![
-        ("content", Value::Array(vec![crate::canon::obj(vec![("type", Value::string("text")), ("text", Value::string(text))])])),
+        (
+            "content",
+            Value::Array(vec![crate::canon::obj(vec![
+                ("type", Value::string("text")),
+                ("text", Value::string(text)),
+            ])]),
+        ),
         ("structuredContent", value),
         ("isError", Value::Bool(is_error)),
     ])
@@ -292,7 +424,11 @@ pub fn content(value: Value, is_error: bool) -> Value {
 
 fn reply(id: Option<Value>, result: Value) {
     let id = id.unwrap_or(Value::Null);
-    let body = crate::canon::obj(vec![("jsonrpc", Value::string("2.0")), ("id", id), ("result", result)]);
+    let body = crate::canon::obj(vec![
+        ("jsonrpc", Value::string("2.0")),
+        ("id", id),
+        ("result", result),
+    ]);
     println!("{}", stable(&body));
     let _ = io::stdout().flush();
 }
@@ -301,13 +437,21 @@ fn reply_err(id: Option<Value>, code: i64, message: &str) {
     let body = crate::canon::obj(vec![
         ("jsonrpc", Value::string("2.0")),
         ("id", id.unwrap_or(Value::Null)),
-        ("error", crate::canon::obj(vec![("code", Value::Int(code)), ("message", Value::string(message))])),
+        (
+            "error",
+            crate::canon::obj(vec![
+                ("code", Value::Int(code)),
+                ("message", Value::string(message)),
+            ]),
+        ),
     ]);
     println!("{}", stable(&body));
     let _ = io::stdout().flush();
 }
 
-pub fn removed_preview(name: &str) -> Failure { contract::tool_removed(name, "record_steps") }
+pub fn removed_preview(name: &str) -> Failure {
+    contract::tool_removed(name, "record_steps")
+}
 
 #[cfg(test)]
 mod tests {
@@ -323,13 +467,27 @@ mod tests {
         assert!(live.switches.listed("add_note", true));
 
         // Mid-session GEMINI.md creation is picked up.
-        std::fs::write(dir.join("GEMINI.md"), "```agent-tools\ntrammel: disable notes\n```\n").unwrap();
-        assert!(live.refresh(true), "mid-session GEMINI.md should be picked up");
+        std::fs::write(
+            dir.join("GEMINI.md"),
+            "```agent-tools\ntrammel: disable notes\n```\n",
+        )
+        .unwrap();
+        assert!(
+            live.refresh(true),
+            "mid-session GEMINI.md should be picked up"
+        );
         assert!(!live.switches.listed("add_note", true));
 
         // AGENTS.md overrides GEMINI.md when created later.
-        std::fs::write(dir.join("AGENTS.md"), "```agent-tools\ntrammel: disable recipes\n```\n").unwrap();
-        assert!(live.refresh(true), "AGENTS.md should take precedence over GEMINI.md");
+        std::fs::write(
+            dir.join("AGENTS.md"),
+            "```agent-tools\ntrammel: disable recipes\n```\n",
+        )
+        .unwrap();
+        assert!(
+            live.refresh(true),
+            "AGENTS.md should take precedence over GEMINI.md"
+        );
         assert!(live.switches.listed("add_note", true));
         assert!(!live.switches.listed("get_recipe", true));
 

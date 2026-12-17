@@ -51,7 +51,8 @@ fn two_runs_are_byte_identical() {
 
 #[test]
 fn matches_the_checked_in_golden() {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/goldens/test_farm_decompose.json");
+    let path =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/goldens/test_farm_decompose.json");
     let got = canonical_decompose();
     if std::env::var_os("TRAMMEL_UPDATE_GOLDEN").is_some() {
         std::fs::write(&path, &got).unwrap();
@@ -69,9 +70,13 @@ fn edge_lists_follow_the_stable_rule() {
     request.apply_project_config = false;
     let value = planner::decompose(&request).unwrap();
     let graph = canon::get(&value, "dependency_graph").unwrap();
-    let Value::Object(pairs) = graph else { panic!("graph") };
+    let Value::Object(pairs) = graph else {
+        panic!("graph")
+    };
     for (file, deps) in pairs {
-        let Value::Array(deps) = deps else { panic!("{file}") };
+        let Value::Array(deps) = deps else {
+            panic!("{file}")
+        };
         let texts: Vec<&str> = deps.iter().map(|d| canon::as_str(d).unwrap()).collect();
         let mut sorted = texts.clone();
         sorted.sort();

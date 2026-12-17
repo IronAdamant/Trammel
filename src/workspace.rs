@@ -65,7 +65,10 @@ pub enum Source {
 pub enum PrepareError {
     Failed(String),
     /// The longest path a build would create passes Windows' limit.
-    PathTooLong { tree: PathBuf, len: PathLen },
+    PathTooLong {
+        tree: PathBuf,
+        len: PathLen,
+    },
 }
 
 pub struct Workspace {
@@ -122,12 +125,30 @@ pub struct LeftBehind {
 impl LeftBehind {
     pub fn value(&self) -> crate::json::Value {
         use crate::json::Value;
-        let row = |path: &str, change: &str| crate::canon::obj(vec![("path", Value::string(path)), ("change", Value::string(change))]);
-        let eol_only = self.modified.iter().filter(|(_, eol)| eol.is_some()).count();
+        let row = |path: &str, change: &str| {
+            crate::canon::obj(vec![
+                ("path", Value::string(path)),
+                ("change", Value::string(change)),
+            ])
+        };
+        let eol_only = self
+            .modified
+            .iter()
+            .filter(|(_, eol)| eol.is_some())
+            .count();
         let mut files: Vec<Value> = self.created.iter().map(|p| row(p, "created")).collect();
         for (path, eol) in &self.modified {
-            let mut one = row(path, if eol.is_some() { "line_endings" } else { "modified" });
-            if let Some(now) = eol { crate::canon::insert(&mut one, "now", Value::string(*now)); }
+            let mut one = row(
+                path,
+                if eol.is_some() {
+                    "line_endings"
+                } else {
+                    "modified"
+                },
+            );
+            if let Some(now) = eol {
+                crate::canon::insert(&mut one, "now", Value::string(*now));
+            }
             files.push(one);
         }
         files.extend(self.deleted.iter().map(|p| row(p, "deleted")));
@@ -138,9 +159,19 @@ impl LeftBehind {
             ("modified", Value::Int(self.modified.len() as i64)),
             ("deleted", Value::Int(self.deleted.len() as i64)),
         ]);
-        if eol_only > 0 { crate::canon::insert(&mut out, "line_endings_only", Value::Int(eol_only as i64)); }
-        if total > 0 { crate::canon::insert(&mut out, "files", Value::Array(files)); }
-        if total > LEFT_LISTED { crate::canon::insert(&mut out, "files_more", Value::Int((total - LEFT_LISTED) as i64)); }
+        if eol_only > 0 {
+            crate::canon::insert(&mut out, "line_endings_only", Value::Int(eol_only as i64));
+        }
+        if total > 0 {
+            crate::canon::insert(&mut out, "files", Value::Array(files));
+        }
+        if total > LEFT_LISTED {
+            crate::canon::insert(
+                &mut out,
+                "files_more",
+                Value::Int((total - LEFT_LISTED) as i64),
+            );
+        }
         out
     }
 }
@@ -150,14 +181,27 @@ impl Workspace {
     /// else a fresh directory.
     pub fn prepare(root: &Path, source: &Source) -> Result<Workspace, PrepareError> {
         if let Some(base) = cache_base() {
-            if let Some(ws) = Workspace::cached(root, &base, source)? { return Ok(ws); }
+            if let Some(ws) = Workspace::cached(root, &base, source)? {
+                return Ok(ws);
+            }
         }
         let tree = fresh_dir();
         let staging = matches!(source, Source::Commit(_)).then(|| suffixed(&tree, "c"));
-        let (origin, files) = gather(root, source, staging.as_deref()).map_err(PrepareError::Failed)?;
+        let (origin, files) =
+            gather(root, source, staging.as_deref()).map_err(PrepareError::Failed)?;
         let path_len = pathlen::estimate(&tree, &tree.join("target"), &files, &origin);
         let mut ws = Workspace {
-            tree, target: None, files_written: 0, path_len, origin, staging, put: BTreeMap::new(), lock: None, manifest_path: None, manifest: BTreeMap::new(), recorded: 0,
+            tree,
+            target: None,
+            files_written: 0,
+            path_len,
+            origin,
+            staging,
+            put: BTreeMap::new(),
+            lock: None,
+            manifest_path: None,
+            manifest: BTreeMap::new(),
+            recorded: 0,
             #[cfg(test)]
             compared: 0,
         };
@@ -166,8 +210,16 @@ impl Workspace {
         ws.recorded = now_nanos();
         copy_files(&ws.origin, &ws.tree, &files).map_err(PrepareError::Failed)?;
         for rel in &files {
-            if let (Some(src), Some(dst)) = (stamp(&ws.origin.join(rel)), stamp(&ws.tree.join(rel))) {
-                ws.put.insert(rel.clone(), Put { dst, src: Some(src), edit: None });
+            if let (Some(src), Some(dst)) = (stamp(&ws.origin.join(rel)), stamp(&ws.tree.join(rel)))
+            {
+                ws.put.insert(
+                    rel.clone(),
+                    Put {
+                        dst,
+                        src: Some(src),
+                        edit: None,
+                    },
+                );
             }
         }
         ws.files_written = ws.put.len();
@@ -176,23 +228,33 @@ impl Workspace {
 
     /// A cached slot, or None when every slot is busy or the slot could not
     /// be brought up to date (the caller then makes a fresh copy).
-    fn cached(root: &Path, base: &Path, source: &Source) -> Result<Option<Workspace>, PrepareError> {
+    fn cached(
+        root: &Path,
+        base: &Path,
+        source: &Source,
+    ) -> Result<Option<Workspace>, PrepareError> {
         let canonical = fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
         let key = cache_key(&canonical);
         let dir = base.join(&key);
-        if fs::create_dir_all(&dir).is_err() { return Ok(None); }
+        if fs::create_dir_all(&dir).is_err() {
+            return Ok(None);
+        }
         let _ = fs::write(dir.join("last_used"), now_secs().to_string());
         prune_once(base, &key);
         for n in 0..SLOTS {
             let lock = dir.join(format!("{n}.lock"));
-            if !take_lock(&lock) { continue; }
+            if !take_lock(&lock) {
+                continue;
+            }
             let slot = dir.join(n.to_string());
             let staging = matches!(source, Source::Commit(_)).then(|| slot.join("c"));
             let manifest_path = slot.join("manifest.tsv");
             let (origin, files) = match gather(root, source, staging.as_deref()) {
                 Ok(found) => found,
                 Err(err) => {
-                    if let Some(staging) = &staging { let _ = fs::remove_dir_all(staging); }
+                    if let Some(staging) = &staging {
+                        let _ = fs::remove_dir_all(staging);
+                    }
                     let _ = fs::remove_file(&lock);
                     return Err(PrepareError::Failed(err));
                 }
@@ -232,7 +294,10 @@ impl Workspace {
 
     fn refuse_if_too_long(&self) -> Result<(), PrepareError> {
         if pathlen::classify(self.path_len.longest, cfg!(windows)) == pathlen::Check::Over {
-            return Err(PrepareError::PathTooLong { tree: self.tree.clone(), len: self.path_len.clone() });
+            return Err(PrepareError::PathTooLong {
+                tree: self.tree.clone(),
+                len: self.path_len.clone(),
+            });
         }
         Ok(())
     }
@@ -251,36 +316,59 @@ impl Workspace {
             let to = self.tree.join(rel);
             let Some(src) = stamp(&from) else { continue };
             if let (Some(old), Some(dst)) = (self.manifest.get(rel), stamp(&to)) {
-                if old.src == src && old.dst == dst && trusted(src, before) && trusted(dst, before) {
+                if old.src == src && old.dst == dst && trusted(src, before) && trusted(dst, before)
+                {
                     next.insert(rel.clone(), *old);
                     continue;
                 }
             }
             #[cfg(test)]
-            { self.compared += 1; }
+            {
+                self.compared += 1;
+            }
             let bytes = fs::read(&from).map_err(|e| format!("{rel}: {e}"))?;
             if fs::read(&to).ok().as_deref() != Some(bytes.as_slice()) {
-                if let Some(parent) = to.parent() { fs::create_dir_all(parent).map_err(|e| e.to_string())?; }
+                if let Some(parent) = to.parent() {
+                    fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+                }
                 // Write the bytes, not fs::copy: Windows' copy keeps the
                 // source's modification time, which would hide the change.
                 fs::write(&to, &bytes).map_err(|e| format!("{rel}: {e}"))?;
                 self.files_written += 1;
             }
-            if let Some(dst) = stamp(&to) { next.insert(rel.clone(), Entry { src, dst }); }
+            if let Some(dst) = stamp(&to) {
+                next.insert(rel.clone(), Entry { src, dst });
+            }
         }
         // Whatever the last run left behind that the source does not have.
         for stale in list_tree(&self.tree) {
-            if wanted.contains(stale.as_str()) { continue; }
+            if wanted.contains(stale.as_str()) {
+                continue;
+            }
             let path = self.tree.join(&stale);
             let _ = fs::remove_file(&path);
             // And the folders it leaves empty, so the tree looks like a checkout.
             let mut dir = path.parent();
             while let Some(d) = dir.filter(|d| *d != self.tree.as_path()) {
-                if fs::remove_dir(d).is_err() { break; }
+                if fs::remove_dir(d).is_err() {
+                    break;
+                }
                 dir = d.parent();
             }
         }
-        self.put = next.iter().map(|(rel, e)| (rel.clone(), Put { dst: e.dst, src: Some(e.src), edit: None })).collect();
+        self.put = next
+            .iter()
+            .map(|(rel, e)| {
+                (
+                    rel.clone(),
+                    Put {
+                        dst: e.dst,
+                        src: Some(e.src),
+                        edit: None,
+                    },
+                )
+            })
+            .collect();
         self.manifest = next;
         self.recorded = started;
         Ok(())
@@ -290,13 +378,30 @@ impl Workspace {
     /// next run compares the file with the project again and restores it.
     pub fn write_edit(&mut self, rel: &str, content: &str) -> Result<(), String> {
         let clean = crate::walk::norm_slash(rel);
-        let escapes = Path::new(rel).is_absolute() || rel.replace('\\', "/").split('/').any(|p| p == "..") || clean.is_empty();
-        if escapes { return Err(format!("{rel}: edit paths must be relative to the project and stay inside it")); }
+        let escapes = Path::new(rel).is_absolute()
+            || rel.replace('\\', "/").split('/').any(|p| p == "..")
+            || clean.is_empty();
+        if escapes {
+            return Err(format!(
+                "{rel}: edit paths must be relative to the project and stay inside it"
+            ));
+        }
         let dest = self.tree.join(&clean);
-        if let Some(parent) = dest.parent() { fs::create_dir_all(parent).map_err(|e| e.to_string())?; }
+        if let Some(parent) = dest.parent() {
+            fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
         self.manifest.remove(&clean);
         fs::write(&dest, content).map_err(|e| format!("{rel}: {e}"))?;
-        if let Some(dst) = stamp(&dest) { self.put.insert(clean, Put { dst, src: None, edit: Some(content.as_bytes().to_vec()) }); }
+        if let Some(dst) = stamp(&dest) {
+            self.put.insert(
+                clean,
+                Put {
+                    dst,
+                    src: None,
+                    edit: Some(content.as_bytes().to_vec()),
+                },
+            );
+        }
         Ok(())
     }
 
@@ -308,27 +413,45 @@ impl Workspace {
         let now = self.walk_for_left();
         for rel in &now {
             let Some(put) = self.put.get(rel) else {
-                let generated = rel.rsplit_once('/').map(|(dirs, _)| dirs.split('/').any(is_ignored_dir)).unwrap_or(false);
-                if !generated { out.created.push(rel.clone()); }
+                let generated = rel
+                    .rsplit_once('/')
+                    .map(|(dirs, _)| dirs.split('/').any(is_ignored_dir))
+                    .unwrap_or(false);
+                if !generated {
+                    out.created.push(rel.clone());
+                }
                 continue;
             };
             let path = self.tree.join(rel);
-            if stamp(&path) == Some(put.dst) && trusted(put.dst, self.recorded) { continue; }
+            if stamp(&path) == Some(put.dst) && trusted(put.dst, self.recorded) {
+                continue;
+            }
             let expected = match &put.edit {
                 Some(bytes) => Some(bytes.clone()),
                 // A source changed since the sync cannot say what was put there.
                 None => {
                     let from = self.origin.join(rel);
-                    if put.src.is_some() && stamp(&from) != put.src { None } else { fs::read(&from).ok() }
+                    if put.src.is_some() && stamp(&from) != put.src {
+                        None
+                    } else {
+                        fs::read(&from).ok()
+                    }
                 }
             };
             let Some(expected) = expected else { continue };
             let actual = fs::read(&path).unwrap_or_default();
-            if actual == expected { continue; }
+            if actual == expected {
+                continue;
+            }
             let eol = (lf_only(&actual) == lf_only(&expected)).then(|| eol_kind(&actual));
             out.modified.push((rel.clone(), eol));
         }
-        out.deleted = self.put.keys().filter(|rel| !now.contains(*rel)).cloned().collect();
+        out.deleted = self
+            .put
+            .keys()
+            .filter(|rel| !now.contains(*rel))
+            .cloned()
+            .collect();
         out
     }
 
@@ -338,15 +461,24 @@ impl Workspace {
         let mut out = BTreeSet::new();
         let mut stack = vec![self.tree.clone()];
         while let Some(current) = stack.pop() {
-            let Ok(entries) = fs::read_dir(&current) else { continue };
+            let Ok(entries) = fs::read_dir(&current) else {
+                continue;
+            };
             for entry in entries.flatten() {
                 let path = entry.path();
                 let rel = rel_slash(&path, &self.tree);
                 if path.is_dir() {
                     let name = entry.file_name().to_string_lossy().into_owned();
                     let prefix = format!("{rel}/");
-                    let source_has = self.put.range(prefix.clone()..).next().map(|(k, _)| k.starts_with(&prefix)).unwrap_or(false);
-                    if !is_ignored_dir(&name) || source_has { stack.push(path); }
+                    let source_has = self
+                        .put
+                        .range(prefix.clone()..)
+                        .next()
+                        .map(|(k, _)| k.starts_with(&prefix))
+                        .unwrap_or(false);
+                    if !is_ignored_dir(&name) || source_has {
+                        stack.push(path);
+                    }
                 } else {
                     out.insert(rel);
                 }
@@ -364,7 +496,9 @@ impl Workspace {
                 // catch that next time, because they no longer match.
                 let _ = write_manifest(path, &self.manifest, self.recorded);
             }
-            None => { let _ = fs::remove_dir_all(&self.tree); }
+            None => {
+                let _ = fs::remove_dir_all(&self.tree);
+            }
         }
         self.release();
     }
@@ -374,8 +508,12 @@ impl Workspace {
     }
 
     fn release(&mut self) {
-        if let Some(staging) = self.staging.take() { let _ = fs::remove_dir_all(staging); }
-        if let Some(lock) = self.lock.take() { let _ = fs::remove_file(lock); }
+        if let Some(staging) = self.staging.take() {
+            let _ = fs::remove_dir_all(staging);
+        }
+        if let Some(lock) = self.lock.take() {
+            let _ = fs::remove_file(lock);
+        }
     }
 }
 
@@ -387,7 +525,11 @@ impl Drop for Workspace {
 
 /// The source's files and where to read them: the project itself, or a
 /// checkout of the commit staged in `staging`.
-fn gather(root: &Path, source: &Source, staging: Option<&Path>) -> Result<(PathBuf, Vec<String>), String> {
+fn gather(
+    root: &Path,
+    source: &Source,
+    staging: Option<&Path>,
+) -> Result<(PathBuf, Vec<String>), String> {
     match (source, staging) {
         (Source::Commit(commit), Some(staging)) => crate::gitref::checkout(root, commit, staging),
         _ => Ok((root.to_path_buf(), project_files(root))),
@@ -404,7 +546,9 @@ fn suffixed(path: &Path, suffix: &str) -> PathBuf {
 fn lf_only(bytes: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(bytes.len());
     for (i, b) in bytes.iter().enumerate() {
-        if *b == b'\r' && bytes.get(i + 1) == Some(&b'\n') { continue; }
+        if *b == b'\r' && bytes.get(i + 1) == Some(&b'\n') {
+            continue;
+        }
         out.push(*b);
     }
     out
@@ -413,7 +557,13 @@ fn lf_only(bytes: &[u8]) -> Vec<u8> {
 fn eol_kind(bytes: &[u8]) -> &'static str {
     let crlf = bytes.windows(2).filter(|w| *w == b"\r\n").count();
     let lf = bytes.iter().filter(|b| **b == b'\n').count();
-    if crlf == 0 { "LF" } else if crlf == lf { "CRLF" } else { "mixed" }
+    if crlf == 0 {
+        "LF"
+    } else if crlf == lf {
+        "CRLF"
+    } else {
+        "mixed"
+    }
 }
 
 /// Delete the cached copies of `root` (tests clean up with this).
@@ -444,7 +594,11 @@ fn cache_key(canonical: &Path) -> String {
 /// `TRAMMEL_VERIFY_CACHE`: unset or `1` uses the temp directory, `0` turns
 /// the cache off, anything else is the directory to use.
 fn cache_base() -> Option<PathBuf> {
-    match std::env::var("TRAMMEL_VERIFY_CACHE").ok().as_deref().map(str::trim) {
+    match std::env::var("TRAMMEL_VERIFY_CACHE")
+        .ok()
+        .as_deref()
+        .map(str::trim)
+    {
         Some("0") | Some("off") | Some("false") => None,
         Some("") | Some("1") | None => Some(default_base()),
         Some(dir) => Some(PathBuf::from(dir)),
@@ -461,12 +615,22 @@ fn legacy_base() -> PathBuf {
 }
 
 fn take_lock(lock: &Path) -> bool {
-    let create = || fs::OpenOptions::new().write(true).create_new(true).open(lock).map(|mut f| {
-        use std::io::Write;
-        let _ = write!(f, "{} {}", std::process::id(), now_secs());
-    });
-    if create().is_ok() { return true; }
-    let stale = fs::metadata(lock).and_then(|m| m.modified()).ok()
+    let create = || {
+        fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(lock)
+            .map(|mut f| {
+                use std::io::Write;
+                let _ = write!(f, "{} {}", std::process::id(), now_secs());
+            })
+    };
+    if create().is_ok() {
+        return true;
+    }
+    let stale = fs::metadata(lock)
+        .and_then(|m| m.modified())
+        .ok()
         .and_then(|t| SystemTime::now().duration_since(t).ok())
         .map(|age| age > STALE_LOCK)
         .unwrap_or(false);
@@ -480,31 +644,48 @@ fn prune_once(base: &Path, keep: &str) {
     DONE.call_once(|| {
         prune_unused(base, Some(keep), |dir, n| dir.join(format!("{n}.lock")));
         if base == default_base() {
-            prune_unused(&legacy_base(), None, |dir, n| dir.join(format!("slot{n}.lock")));
+            prune_unused(&legacy_base(), None, |dir, n| {
+                dir.join(format!("slot{n}.lock"))
+            });
         }
     });
 }
 
 fn prune_unused(base: &Path, keep: Option<&str>, lock_of: impl Fn(&Path, usize) -> PathBuf) {
-    let Ok(entries) = fs::read_dir(base) else { return };
+    let Ok(entries) = fs::read_dir(base) else {
+        return;
+    };
     for entry in entries.flatten() {
         let name = entry.file_name().to_string_lossy().into_owned();
-        if Some(name.as_str()) == keep { continue; }
+        if Some(name.as_str()) == keep {
+            continue;
+        }
         let dir = entry.path();
-        let unused = fs::metadata(dir.join("last_used")).and_then(|m| m.modified()).ok()
+        let unused = fs::metadata(dir.join("last_used"))
+            .and_then(|m| m.modified())
+            .ok()
             .and_then(|t| SystemTime::now().duration_since(t).ok())
             .map(|age| age > UNUSED_FOR)
             .unwrap_or(false);
         let busy = (0..SLOTS).any(|n| lock_of(&dir, n).exists());
-        if unused && !busy { let _ = fs::remove_dir_all(&dir); }
+        if unused && !busy {
+            let _ = fs::remove_dir_all(&dir);
+        }
     }
 }
 
 /// Size and modification time in nanoseconds.
 fn stamp(path: &Path) -> Option<(u64, u128)> {
     let meta = fs::metadata(path).ok()?;
-    if !meta.is_file() { return None; }
-    let mtime = meta.modified().ok()?.duration_since(UNIX_EPOCH).ok()?.as_nanos();
+    if !meta.is_file() {
+        return None;
+    }
+    let mtime = meta
+        .modified()
+        .ok()?
+        .duration_since(UNIX_EPOCH)
+        .ok()?
+        .as_nanos();
     Some((meta.len(), mtime))
 }
 
@@ -520,36 +701,63 @@ fn trusted(stamp: (u64, u128), recorded: u128) -> bool {
 fn read_manifest(path: &Path) -> (BTreeMap<String, Entry>, u128) {
     let mut out = BTreeMap::new();
     let mut recorded = 0;
-    let Ok(text) = fs::read_to_string(path) else { return (out, recorded) };
+    let Ok(text) = fs::read_to_string(path) else {
+        return (out, recorded);
+    };
     for line in text.lines() {
         if let Some(when) = line.strip_prefix("#recorded\t") {
             recorded = when.trim().parse().unwrap_or(0);
             continue;
         }
         let parts: Vec<&str> = line.split('\t').collect();
-        if parts.len() != 5 { continue; }
+        if parts.len() != 5 {
+            continue;
+        }
         let nums: Vec<u128> = parts[1..].iter().filter_map(|p| p.parse().ok()).collect();
-        if nums.len() != 4 { continue; }
-        out.insert(parts[0].to_string(), Entry { src: (nums[0] as u64, nums[1]), dst: (nums[2] as u64, nums[3]) });
+        if nums.len() != 4 {
+            continue;
+        }
+        out.insert(
+            parts[0].to_string(),
+            Entry {
+                src: (nums[0] as u64, nums[1]),
+                dst: (nums[2] as u64, nums[3]),
+            },
+        );
     }
     (out, recorded)
 }
 
-fn write_manifest(path: &Path, manifest: &BTreeMap<String, Entry>, recorded: u128) -> std::io::Result<()> {
+fn write_manifest(
+    path: &Path,
+    manifest: &BTreeMap<String, Entry>,
+    recorded: u128,
+) -> std::io::Result<()> {
     let mut text = format!("#recorded\t{recorded}\n");
     for (rel, e) in manifest {
-        if rel.contains('\t') || rel.contains('\n') { continue; }
-        text.push_str(&format!("{rel}\t{}\t{}\t{}\t{}\n", e.src.0, e.src.1, e.dst.0, e.dst.1));
+        if rel.contains('\t') || rel.contains('\n') {
+            continue;
+        }
+        text.push_str(&format!(
+            "{rel}\t{}\t{}\t{}\t{}\n",
+            e.src.0, e.src.1, e.dst.0, e.dst.1
+        ));
     }
     fs::write(path, text)
 }
 
 fn now_nanos() -> u128 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0)
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0)
 }
 
 fn now_secs() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
 }
 
 /// A fresh copy target, short like the cached layout. Two runs in one
@@ -572,7 +780,11 @@ pub fn project_files(root: &Path) -> Vec<String> {
                 let path = root.join(&rel);
                 if path.is_dir() {
                     // A submodule: git lists its path, not its files.
-                    out.extend(walk_files(&path).into_iter().map(|inner| format!("{rel}/{inner}")));
+                    out.extend(
+                        walk_files(&path)
+                            .into_iter()
+                            .map(|inner| format!("{rel}/{inner}")),
+                    );
                 } else {
                     out.push(rel);
                 }
@@ -581,7 +793,10 @@ pub fn project_files(root: &Path) -> Vec<String> {
         }
         None => walk_files(root),
     };
-    let mut out: Vec<String> = listed.into_iter().filter(|rel| rel.split('/').next() != Some(".trammel")).collect();
+    let mut out: Vec<String> = listed
+        .into_iter()
+        .filter(|rel| rel.split('/').next() != Some(".trammel"))
+        .collect();
     out.sort();
     out.dedup();
     out
@@ -592,13 +807,25 @@ pub fn project_files(root: &Path) -> Vec<String> {
 /// a work tree.
 pub fn git_files(root: &Path) -> Option<Vec<String>> {
     let out = crate::gitref::git_cmd(root)
-        .args(["ls-files", "-z", "--cached", "--others", "--exclude-standard"])
+        .args([
+            "ls-files",
+            "-z",
+            "--cached",
+            "--others",
+            "--exclude-standard",
+        ])
         .stderr(Stdio::null())
         .output()
         .ok()?;
-    if !out.status.success() { return None; }
+    if !out.status.success() {
+        return None;
+    }
     let text = String::from_utf8_lossy(&out.stdout);
-    let mut files: Vec<String> = text.split('\0').filter(|p| !p.is_empty()).map(String::from).collect();
+    let mut files: Vec<String> = text
+        .split('\0')
+        .filter(|p| !p.is_empty())
+        .map(String::from)
+        .collect();
     files.sort();
     files.dedup();
     Some(files)
@@ -609,12 +836,16 @@ fn walk_files(dir: &Path) -> Vec<String> {
     let mut out = Vec::new();
     let mut stack = vec![dir.to_path_buf()];
     while let Some(current) = stack.pop() {
-        let Ok(entries) = fs::read_dir(&current) else { continue };
+        let Ok(entries) = fs::read_dir(&current) else {
+            continue;
+        };
         for entry in entries.flatten() {
             let name = entry.file_name().to_string_lossy().into_owned();
             let path = entry.path();
             if path.is_dir() {
-                if !is_ignored_dir(&name) && name != ".trammel" { stack.push(path); }
+                if !is_ignored_dir(&name) && name != ".trammel" {
+                    stack.push(path);
+                }
             } else if path.is_file() {
                 out.push(rel_slash(&path, dir));
             }
@@ -629,10 +860,16 @@ fn list_tree(dir: &Path) -> Vec<String> {
     let mut out = Vec::new();
     let mut stack = vec![dir.to_path_buf()];
     while let Some(current) = stack.pop() {
-        let Ok(entries) = fs::read_dir(&current) else { continue };
+        let Ok(entries) = fs::read_dir(&current) else {
+            continue;
+        };
         for entry in entries.flatten() {
             let path = entry.path();
-            if path.is_dir() { stack.push(path); } else { out.push(rel_slash(&path, dir)); }
+            if path.is_dir() {
+                stack.push(path);
+            } else {
+                out.push(rel_slash(&path, dir));
+            }
         }
     }
     out
@@ -643,9 +880,13 @@ pub fn copy_files(src: &Path, dst: &Path, files: &[String]) -> Result<(), String
     fs::create_dir_all(dst).map_err(|e| e.to_string())?;
     for rel in files {
         let from = src.join(rel);
-        if !from.is_file() { continue; }
+        if !from.is_file() {
+            continue;
+        }
         let to = dst.join(rel);
-        if let Some(parent) = to.parent() { fs::create_dir_all(parent).map_err(|e| e.to_string())?; }
+        if let Some(parent) = to.parent() {
+            fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
         fs::copy(&from, &to).map_err(|e| format!("{rel}: {e}"))?;
     }
     Ok(())
@@ -669,20 +910,27 @@ mod tests {
     }
 
     fn slot(src: &Path, cache: &Path) -> Workspace {
-        Workspace::cached(src, cache, &Source::WorkingTree).expect("no error").expect("a free slot")
+        Workspace::cached(src, cache, &Source::WorkingTree)
+            .expect("no error")
+            .expect("a free slot")
     }
 
     #[test]
     fn the_copy_is_reused_and_only_changed_files_are_rewritten() {
         let src = scratch("reuse-src");
         let cache = scratch("reuse-cache");
-        for rel in ["src/lib.rs", "src/a.rs", "src/b.rs", "README.md"] { write(&src, rel, rel); }
+        for rel in ["src/lib.rs", "src/a.rs", "src/b.rs", "README.md"] {
+            write(&src, rel, rel);
+        }
         let mut first = slot(&src, &cache);
         assert_eq!(first.files_written, 4);
         let tree = first.tree.clone();
         let stamp_b = stamp(&tree.join("src/b.rs")).unwrap();
         first.write_edit("src/a.rs", "edited").unwrap();
-        assert!(first.write_edit("../outside.rs", "x").is_err(), "edits stay inside the copy");
+        assert!(
+            first.write_edit("../outside.rs", "x").is_err(),
+            "edits stay inside the copy"
+        );
         // A second run while the first holds slot 0 gets another slot.
         let second = slot(&src, &cache);
         assert_ne!(second.tree, tree);
@@ -694,9 +942,19 @@ mod tests {
         let again = slot(&src, &cache);
         assert_eq!(again.tree, tree);
         assert_eq!(again.files_written, 2, "the restored edit and the new file");
-        assert_eq!(fs::read_to_string(tree.join("src/a.rs")).unwrap(), "src/a.rs");
-        assert_eq!(stamp(&tree.join("src/b.rs")).unwrap(), stamp_b, "an unchanged file keeps its modification time");
-        assert!(!tree.join("README.md").exists(), "a file the project lost is removed");
+        assert_eq!(
+            fs::read_to_string(tree.join("src/a.rs")).unwrap(),
+            "src/a.rs"
+        );
+        assert_eq!(
+            stamp(&tree.join("src/b.rs")).unwrap(),
+            stamp_b,
+            "an unchanged file keeps its modification time"
+        );
+        assert!(
+            !tree.join("README.md").exists(),
+            "a file the project lost is removed"
+        );
         again.finish();
         fs::remove_file(src.join("src/new.rs")).unwrap();
         write(&src, "docs/deep/only.md", "x");
@@ -704,12 +962,18 @@ mod tests {
         again.finish();
         fs::remove_file(src.join("docs/deep/only.md")).unwrap();
         let again = slot(&src, &cache);
-        assert!(!tree.join("docs").exists(), "folders a removed file leaves empty go too");
+        assert!(
+            !tree.join("docs").exists(),
+            "folders a removed file leaves empty go too"
+        );
         again.finish();
         write(&src, "src/new.rs", "new");
         let again = slot(&src, &cache);
         assert!(tree.join("src/new.rs").exists());
-        assert_eq!(again.target.as_deref(), Some(tree.parent().unwrap().join("b").as_path()));
+        assert_eq!(
+            again.target.as_deref(),
+            Some(tree.parent().unwrap().join("b").as_path())
+        );
         again.finish();
         let _ = fs::remove_dir_all(&src);
         let _ = fs::remove_dir_all(&cache);
@@ -726,7 +990,11 @@ mod tests {
         let past = |p: &Path| pathlen::chars(p) - pathlen::chars(&cache);
         assert_eq!(past(&ws.tree), 13, "{}", ws.tree.display());
         assert_eq!(past(ws.target.as_deref().unwrap()), 13);
-        assert_eq!(ws.path_len.longest, pathlen::chars(&ws.tree.join("a.rs")), "no Cargo.toml: the deepest copied file");
+        assert_eq!(
+            ws.path_len.longest,
+            pathlen::chars(&ws.tree.join("a.rs")),
+            "no Cargo.toml: the deepest copied file"
+        );
         ws.finish();
         let _ = fs::remove_dir_all(&src);
         let _ = fs::remove_dir_all(&cache);
@@ -756,7 +1024,12 @@ mod tests {
         let path = tree.join(rel);
         let before = fs::metadata(&path).unwrap().modified().unwrap();
         fs::write(&path, text).unwrap();
-        fs::OpenOptions::new().write(true).open(&path).unwrap().set_modified(before).unwrap();
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(before)
+            .unwrap();
         assert_eq!(fs::metadata(&path).unwrap().modified().unwrap(), before);
     }
 
@@ -770,7 +1043,11 @@ mod tests {
         ws.finish();
         rewrite_keeping_stamp(&tree, "golden.txt", "oops");
         let ws = slot(&src, &cache);
-        assert_eq!(fs::read_to_string(tree.join("golden.txt")).unwrap(), "want", "the stamp was taken in the same tick as the write, so it is not trusted");
+        assert_eq!(
+            fs::read_to_string(tree.join("golden.txt")).unwrap(),
+            "want",
+            "the stamp was taken in the same tick as the write, so it is not trusted"
+        );
         ws.finish();
         let _ = fs::remove_dir_all(&src);
         let _ = fs::remove_dir_all(&cache);
@@ -787,7 +1064,13 @@ mod tests {
         rewrite_keeping_stamp(&tree, "golden.txt", "oops");
         rewrite_keeping_stamp(&tree, "edit.txt", "bbbb");
         let left = ws.left_behind();
-        assert_eq!(left.modified, vec![("edit.txt".to_string(), None), ("golden.txt".to_string(), None)]);
+        assert_eq!(
+            left.modified,
+            vec![
+                ("edit.txt".to_string(), None),
+                ("golden.txt".to_string(), None)
+            ]
+        );
         ws.finish();
         let _ = fs::remove_dir_all(&src);
         let _ = fs::remove_dir_all(&cache);
@@ -796,11 +1079,16 @@ mod tests {
     #[test]
     fn only_racy_stamps_pay_for_a_byte_compare() {
         assert!(!trusted((4, 1_000), 1_000), "same tick");
-        assert!(!trusted((4, 1_000), 1_000 + RACY_MARGIN_NS), "inside the margin");
+        assert!(
+            !trusted((4, 1_000), 1_000 + RACY_MARGIN_NS),
+            "inside the margin"
+        );
         assert!(trusted((4, 1_000), 1_001 + RACY_MARGIN_NS));
         let src = scratch("racy-cost-src");
         let cache = scratch("racy-cost-cache");
-        for rel in ["a.txt", "b.txt", "c.txt"] { write(&src, rel, rel); }
+        for rel in ["a.txt", "b.txt", "c.txt"] {
+            write(&src, rel, rel);
+        }
         let ws = slot(&src, &cache);
         assert_eq!(ws.compared, 3, "a new slot reads everything");
         let tree = ws.tree.clone();
@@ -809,14 +1097,24 @@ mod tests {
         // after a sync long ago.
         let old = SystemTime::now() - Duration::from_secs(3600);
         for rel in ["a.txt", "b.txt", "c.txt"] {
-            for root in [&src, &tree] { fs::OpenOptions::new().write(true).open(root.join(rel)).unwrap().set_modified(old).unwrap(); }
+            for root in [&src, &tree] {
+                fs::OpenOptions::new()
+                    .write(true)
+                    .open(root.join(rel))
+                    .unwrap()
+                    .set_modified(old)
+                    .unwrap();
+            }
         }
         let ws = slot(&src, &cache);
         assert_eq!(ws.compared, 3, "new stamps are compared once");
         assert_eq!(ws.files_written, 0, "equal bytes are not rewritten");
         ws.finish();
         let ws = slot(&src, &cache);
-        assert_eq!(ws.compared, 0, "old stamps are trusted without reading the files");
+        assert_eq!(
+            ws.compared, 0,
+            "old stamps are trusted without reading the files"
+        );
         ws.finish();
         // The manifest carries when its stamps were taken.
         let manifest = fs::read_to_string(tree.parent().unwrap().join("manifest.tsv")).unwrap();
@@ -849,10 +1147,21 @@ mod tests {
         write(&tree, "__pycache__/x.pyc", "build output");
         let left = ws.left_behind();
         assert_eq!(left.created, vec!["made.txt"]);
-        assert_eq!(left.modified, vec![("data.txt".to_string(), None), ("edited.rs".to_string(), None), ("guard.txt".to_string(), Some("CRLF"))]);
+        assert_eq!(
+            left.modified,
+            vec![
+                ("data.txt".to_string(), None),
+                ("edited.rs".to_string(), None),
+                ("guard.txt".to_string(), Some("CRLF"))
+            ]
+        );
         assert_eq!(left.deleted, vec!["gone.txt"]);
         let text = crate::canon::stable(&left.value());
-        assert!(text.contains(r#""line_endings_only":1"#) && text.contains(r#"{"change":"line_endings","now":"CRLF","path":"guard.txt"}"#), "{text}");
+        assert!(
+            text.contains(r#""line_endings_only":1"#)
+                && text.contains(r#"{"change":"line_endings","now":"CRLF","path":"guard.txt"}"#),
+            "{text}"
+        );
         ws.finish();
         // The next sync puts the project's bytes back and reports nothing.
         let ws = slot(&src, &cache);
@@ -873,7 +1182,12 @@ mod tests {
         fs::remove_file(&lock).unwrap();
         assert!(take_lock(&lock));
         let old = SystemTime::now() - STALE_LOCK - Duration::from_secs(60);
-        fs::OpenOptions::new().write(true).open(&lock).unwrap().set_modified(old).unwrap();
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&lock)
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
         assert!(take_lock(&lock), "a lock left by a dead run expires");
         let _ = fs::remove_dir_all(&dir);
     }

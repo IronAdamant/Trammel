@@ -20,46 +20,46 @@ Trammel (`v4.7.0`) is the suite's **multi-file change planner, isolated clean-co
 | `src/lang/code.rs`, `symbols.rs`, `imports.rs`, `rust_mods.rs`, `analyze.rs`, `brackets.rs`, `mod.rs` | Lossless lexer for non-Python languages, hand-written extractors across 15 languages, `PyIndex` Python resolver, Rust module resolver |
 | `src/planner.rs`, `src/score.rs`, `src/strategies.rs`, `src/implicit.rs` | Dependency decomposition, `create` step detection (`take_new_files`), 9 beam orderings using stored `trajectories`, implicit edges (`data/patterns.json`) |
 | `src/harness.rs`, `src/workspace.rs`, `src/jobs.rs`, `src/killtree.rs`, `src/pathlen.rs` | Isolated verification copy (`<temp>/trv/...`), background job runner, OS process-group termination (Windows Job Object / Unix PGID), Windows 240/259 path-length guard |
-| `src/verify_fix.rs`, `src/testfail.rs`, `src/ledger.rs`, `src/receipts.rs` | Two-phase causal `verify_fix` (`PRE_FIX_RED` → `POST_FIX_GREEN`), failure message & denominator-honesty (`executed`/`passed`/`skipped`) parser across 6 runners, 5-state `tool_ledger`, receipt storage & lookup |
-| `src/capsule.rs`, `src/seam.rs` | `record_attempt`, safe path-scoped `rollback_step`, `<=12`-line `FailureCapsule` validation, Gen-2 Stagnation Circuit Breaker, frozen `seam_contracts` & `emit_seam_defect` (`reopen_count <= 1`) |
-| `src/gitref.rs` | Clean commit checkout via temporary git index + `checkout-index`, `git_cmd()` wrapper enforcing `--no-optional-locks` + `GIT_OPTIONAL_LOCKS=0`, `PA-06` detached-HEAD detection |
-| `src/store.rs`, `src/migrate.rs`, `src/config.rs`, `src/canon.rs`, `src/benchstat.rs` | Locked `.trammel/store` snapshot (`open_existing_shared` for `#153` zero-creation reads), read-only `trammel.db` migrator, `.trammel.json`, canonical JSON, Mann-Whitney benchmark regression rule |
+| `src/verify_fix.rs`, `src/verify_fix_checks.rs`, `src/testfail.rs`, `src/testcounts.rs`, `src/testskip.rs`, `src/ledger.rs`, `src/receipts.rs` | Two-phase causal `verify_fix` (`PRE_FIX_RED` → `POST_FIX_GREEN`, rejecting base build errors as `BASE_BUILD_FAILED`), failure/skip/count parsing across 6 runners, 5-state `tool_ledger`, receipt storage, `verified_line`, and lookup |
+| `src/capsule.rs`, `src/attempt_tools.rs`, `src/attempt_fail.rs`, `src/snapshot.rs`, `src/snapshot_rollback.rs`, `src/snapshot_git.rs`, `src/seam.rs` | `record_attempt`, snapshot-backed safe `rollback_step`, `<=12`-line `FailureCapsule` validation, enforced stagnation check, frozen `seam_contracts` & `emit_seam_defect` (`reopen_count <= 1`) |
+| `src/gitref.rs` | Clean commit checkout via temporary git index + `checkout-index`, `git_cmd()` wrapper enforcing `--no-optional-locks` + `GIT_OPTIONAL_LOCKS=0`, detached-HEAD detection |
+| `src/store.rs`, `src/migrate.rs`, `src/config.rs`, `src/canon.rs`, `src/benchstat.rs` | Locked `.trammel/store` snapshot (`open_existing_shared` for zero-creation reads), read-only `trammel.db` migrator, `.trammel.json`, canonical JSON, Mann-Whitney benchmark regression rule |
 | `schemas/<tool>.schema.json` | Result schema per MCP tool (all 39 tools required) |
 | `examples/` | Std-only Rust guards: `check_zero_deps.rs`, `check_no_todos.rs`, `check_syntax_core.rs`, `bench_gate.rs` |
-| `tests/section2_evolution.rs`, `tests/mcp_stdio.rs`, `tests/no_legacy.rs`, `tests/determinism.rs`, `tests/receipts.rs` | Section 2 contract tests, MCP stdio goldens, legacy Python prohibition, cross-OS decompose determinism, receipt parity |
+| `tests/rollback.rs`, `tests/round6_verify.rs`, `tests/section2_evolution.rs`, `tests/mcp_stdio.rs`, `tests/no_legacy.rs`, `tests/determinism.rs`, `tests/receipts.rs` | Safe rollback, test counting & skips, `verify_fix` base build errors, linked-worktree zero-setup verify, stagnation enforcement, MCP stdio goldens, legacy prohibition, determinism |
 
 ## Hard invariants (never violate)
 
 1. **Zero third-party crates & Rust-only:** `[dependencies]` stays strictly empty and no Python or non-Rust helper scripts are added. `cargo run --example check_zero_deps` fails if `Cargo.lock` lists any package other than `trammel` (strictly 1 package). No build script, no downloads.
 2. **No TODOs in `src/`:** `cargo run --example check_no_todos` fails on any `TODO` or `FIXME` left in `src/`.
 3. **Vendored syntax core integrity (`check_syntax_core`):** All 13 vendored files (`src/syntax/`, `src/lang/python/`, `src/lang/python_symbols/`, `src/lang/json.rs`, `src/lang/kind.rs`, `src/hash.rs`, `src/json.rs`) MUST match `scripts/syntax_core_manifest.txt` (`cargo run --example check_syntax_core`, and `--against <stele-dir>` when syncing).
-4. **Read-side non-creation (`#153`):** Read-only tools MUST open storage via `Store::open_existing_shared` so calling read tools on an untouched repo creates zero `.trammel/` files or directories.
-5. **Lock-free Git & zero destructive Git commands:** Every non-test Git subprocess in `src/` MUST go through `gitref::git_cmd` (which always sets `--no-optional-locks` and `GIT_OPTIONAL_LOCKS=0`). Production code MUST NEVER run `git reset --hard` or `git clean -fd` (enforced by `tests/section2_evolution.rs`).
-6. **Doc, schema & manifest parity (`#190`):** Enforced by `tests/section2_evolution.rs` and `tests/no_legacy.rs`:
+4. **Read-side non-creation:** Read-only tools MUST open storage via `Store::open_existing_shared` so calling read tools on an untouched repo creates zero `.trammel/` files or directories.
+5. **Lock-free Git & zero destructive Git commands:** Every non-test Git subprocess in `src/` MUST go through `gitref::git_cmd` (which always sets `--no-optional-locks` and `GIT_OPTIONAL_LOCKS=0`). Production code MUST NEVER run `git reset --hard`, `git clean -fd`, or ask git to overwrite working files during rollback (enforced by `tests/rollback.rs` and `tests/section2_evolution.rs`).
+6. **Doc, schema & manifest parity:** Enforced by `tests/section2_evolution.rs` and `tests/no_legacy.rs`:
    - Every tool in `trammel::tools::all_names()` (39 total) MUST have `schemas/<tool>.schema.json`, a row in `src/tools.rs`, a group in `src/groups.rs`, schema/args in `src/catalogue.rs`, and appear in backticks in `README.md`.
-   - Docs MUST report exact live counts (`16 primary` / `all 39` in `README.md`; `**39 tools**` and `primary surface is 16` in `AGENTS.md`) and contain zero stale pre-Section-2 tool-count phrases.
+   - Docs MUST report exact live counts (`16 primary` / `all 39` in `README.md`; `**39 tools**` and `primary surface is 16` in `AGENTS.md`) and contain zero stale tool-count phrases.
    - Manifests (`Cargo.toml`, `Cargo.lock`, `npm/*/package.json`, `server.json`) MUST agree on `CARGO_PKG_VERSION` (`4.7.0`).
    - Do not mention deleted legacy branch or tag names in any docs (`tests/no_legacy.rs`).
    - `src/groups.rs` unit tests read this repo's `AGENTS.md` directly and assert it contains ```` ```agent-tools ```` AND parses to `AgentLines::default()` — ALWAYS wrap the example `agent-tools` block inside a 4-backtick ```` ```markdown ```` fence!
 7. **Deterministic goldens & startup floors:** `tests/determinism.rs` verifies `tests/goldens/test_farm_decompose.json` byte-identically across OSes; `bench_gate` enforces fixed startup floors (20 / 20 / 25 ms) and `benchstat` enforces Holm-adjusted Mann-Whitney (p < 0.05, non-overlapping 95% median CI, no percentage tolerance).
 
-## Section 2 (`v4.7.0`) features & schemas
+## Verification, rollback & seam-defect features
 
-- **`record_attempt` & `rollback_step` (`src/capsule.rs`):**
-  - Snapshots tracked vs. newly created files strictly within a step's declared `files` list.
+- **`record_attempt` & `rollback_step` (`src/capsule.rs`, `src/attempt_tools.rs`, `src/snapshot.rs`, `src/snapshot_rollback.rs`):**
+  - `phase: "start"` saves exact pre-attempt file bytes under `<store>/snapshots/` and git index entries for each file in the step's declared `files` list.
   - Validates `FailureCapsule` (`<= 12` lines, fields: `attempt`, `failure_class`, `next_role`, `brief_attribution_checked: true`, `failing_command`, `error_signature`, `causal_fact`, `forbidden_dead_end`, `guardrail`, optional `target_scope`).
-  - Evaluates the 3-Question Stagnation Circuit Breaker after Gen 2 failure and emits `HALT_ESCALATE` when progress stalls.
-  - `rollback_step` restores scoped tracked files via `git --no-optional-locks restore --source=HEAD --staged --worktree -- <tracked>` and deletes only worker-created untracked files, leaving unrelated dirty files and pre-existing untracked files untouched.
+  - After a second failure, the stagnation check stops the next `phase: "start"` (`stagnation_halted`) until all three progress checks (`state_advanced`, `hypothesis_falsified`, `structurally_different`) are answered `true`.
+  - `rollback_step` restores ONLY files changed during the attempt back to their saved bytes, restores git index entries via `git update-index --index-info`, and deletes ONLY newly created regular files. Pre-existing dirty and untracked files are never destroyed; with no open start snapshot it changes nothing (`no_start_snapshot`) and explains how to take one.
 - **`emit_seam_defect` & frozen `seam_contracts` (`src/seam.rs`):**
   - `start_plan` accepts optional `seam_contracts`, attached as frozen `seam_refs` on matching wave steps.
   - `emit_seam_defect` emits `SEAM_DEFECT_SIGNAL`, reopens affected upstream steps at most once (`reopen_count <= 1`), and halts with `HALT_ESCALATE` on a second signal for the same `seam_id`.
-- **Two-phase causal `verify_fix` (`src/verify_fix.rs`) & `PA-06` guard (`src/gitref.rs`):**
-  - `verify_step` with `verify_fix: true` runs Phase 1 on clean `base_ref` (`PRE_FIX_RED`), rejects tautological base passes as `NON_CAUSAL_TEST_FAIL`, then runs Phase 2 on the patched tree (`POST_FIX_GREEN`) into one causal receipt.
-  - `preflight_uncommitted: true` fails closed in detached-HEAD worktrees or ref checkouts (`PA-06`).
-- **Denominator honesty & 5-state `tool_ledger` (`src/testfail.rs`, `src/ledger.rs`):**
-  - Parses `executed`, `passed`, and `skipped` counts across Cargo/libtest, pytest, unittest, Go, Jest, and TAP; fails closed on `executed == 0` or unexpected skips.
-  - Emits uniform 5-state `tool_ledger` entries (`PASS`, `FAIL`, `NOT_INSTALLED`, `UNSUPPORTED_ENV`, `NOT_RUN`).
-- **Stored trajectories & input validation:** `explore` and `list_strategies` consult persisted `trajectories` win rates; `edits` and `test_edits` reject non-array inputs with `bad_edit`.
+- **Two-phase causal `verify_fix` (`src/verify_fix.rs`) & detached-worktree guard (`src/gitref.rs`):**
+  - `verify_step` with `verify_fix: true` runs Phase 1 on clean `base_ref`, rejects passing base tests as `NON_CAUSAL_TEST_FAIL` and base compile/dependency/collection errors as `BASE_BUILD_FAILED` ("the base could not be built"), then runs Phase 2 on the patched tree (`POST_FIX_GREEN`) into one causal receipt.
+  - `preflight_uncommitted: true` refuses detached-HEAD worktrees or `ref` checkouts.
+- **Test counting, skipped tests & 5-state `tool_ledger` (`src/testcounts.rs`, `src/testskip.rs`, `src/ledger.rs`):**
+  - Parses `executed`, `passed`, `failed`, and `skipped` counts across Cargo/libtest, pytest, unittest, Go, Jest, and TAP; fails on `executed == 0`; passes when tests are skipped unless `strict_skips: true` (`--strict-skips`), reporting `skipped`, `skipped_tests` (up to 10 names), and `skipped_more`; non-runner output uses exit code and reports `test_counts_note: "no test counts recognised"`.
+  - Emits 5-state `tool_ledger` entries (`PASS`, `FAIL`, `NOT_INSTALLED`, `UNSUPPORTED_ENV`, `NOT_RUN`).
+- **Zero-setup worktree verification & stored trajectories:** `verify_step` works on a named or linked worktree (`project_root` or `worktree_root`) with no plan and no prior store, returning `receipt_id`, `evidence`, and `verified_line`; `explore` and `list_strategies` consult persisted `trajectories` win rates; `edits` and `test_edits` reject non-array inputs with `bad_edit`.
 
 ## MCP surface & choosing groups
 

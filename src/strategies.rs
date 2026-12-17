@@ -17,19 +17,58 @@ pub fn builtin() -> &'static [Strategy] {
 }
 
 const STRATEGIES: [Strategy; 9] = [
-    Strategy { name: "bottom_up", description: "Modify dependencies first, then dependents (safest)", order: order_bottom_up },
-    Strategy { name: "top_down", description: "Modify API surface first, then internals", order: order_top_down },
-    Strategy { name: "risk_first", description: "Modify most-imported files first (highest impact)", order: order_risk_first },
-    Strategy { name: "critical_path", description: "Longest dependency chain first (bottleneck feedback)", order: order_critical_path },
-    Strategy { name: "cohesion", description: "Tightly coupled files grouped together", order: order_cohesion },
-    Strategy { name: "minimal_change", description: "Fewest symbols first (quick wins)", order: order_minimal_change },
-    Strategy { name: "leaf_first", description: "Files with zero importers first (safe isolated changes)", order: order_leaf_first },
-    Strategy { name: "hub_first", description: "Network hub files first (highest connectivity risk)", order: order_hub_first },
-    Strategy { name: "test_adjacent", description: "Files with matching test files first (verifiable changes)", order: order_test_adjacent },
+    Strategy {
+        name: "bottom_up",
+        description: "Modify dependencies first, then dependents (safest)",
+        order: order_bottom_up,
+    },
+    Strategy {
+        name: "top_down",
+        description: "Modify API surface first, then internals",
+        order: order_top_down,
+    },
+    Strategy {
+        name: "risk_first",
+        description: "Modify most-imported files first (highest impact)",
+        order: order_risk_first,
+    },
+    Strategy {
+        name: "critical_path",
+        description: "Longest dependency chain first (bottleneck feedback)",
+        order: order_critical_path,
+    },
+    Strategy {
+        name: "cohesion",
+        description: "Tightly coupled files grouped together",
+        order: order_cohesion,
+    },
+    Strategy {
+        name: "minimal_change",
+        description: "Fewest symbols first (quick wins)",
+        order: order_minimal_change,
+    },
+    Strategy {
+        name: "leaf_first",
+        description: "Files with zero importers first (safe isolated changes)",
+        order: order_leaf_first,
+    },
+    Strategy {
+        name: "hub_first",
+        description: "Network hub files first (highest connectivity risk)",
+        order: order_hub_first,
+    },
+    Strategy {
+        name: "test_adjacent",
+        description: "Files with matching test files first (verifiable changes)",
+        order: order_test_adjacent,
+    },
 ];
 
 fn file_of(step: &Value) -> String {
-    crate::canon::get(step, "file").and_then(crate::canon::as_str).unwrap_or("").to_string()
+    crate::canon::get(step, "file")
+        .and_then(crate::canon::as_str)
+        .unwrap_or("")
+        .to_string()
 }
 
 fn split(steps: &[Value]) -> (Vec<Value>, Vec<Value>) {
@@ -100,8 +139,16 @@ fn order_risk_first(steps: &[Value], graph: &BTreeMap<String, Vec<String>>) -> V
         }
     }
     groups.sort_by(|a, b| {
-        let ma = a.1.iter().map(|s| counts.get(&file_of(s)).copied().unwrap_or(0)).max().unwrap_or(0);
-        let mb = b.1.iter().map(|s| counts.get(&file_of(s)).copied().unwrap_or(0)).max().unwrap_or(0);
+        let ma =
+            a.1.iter()
+                .map(|s| counts.get(&file_of(s)).copied().unwrap_or(0))
+                .max()
+                .unwrap_or(0);
+        let mb =
+            b.1.iter()
+                .map(|s| counts.get(&file_of(s)).copied().unwrap_or(0))
+                .max()
+                .unwrap_or(0);
         mb.cmp(&ma)
     });
     let mut result = isolated;
@@ -148,7 +195,11 @@ fn order_critical_path(steps: &[Value], graph: &BTreeMap<String, Vec<String>>) -
                     .into_iter()
                     .filter(|d| files.contains(d))
                     .collect();
-                let d = 1 + children.iter().map(|c| depth.get(c).copied().unwrap_or(0)).max().unwrap_or(0);
+                let d = 1 + children
+                    .iter()
+                    .map(|c| depth.get(c).copied().unwrap_or(0))
+                    .max()
+                    .unwrap_or(0);
                 depth.insert(node, d);
                 continue;
             }
@@ -180,7 +231,8 @@ fn order_critical_path(steps: &[Value], graph: &BTreeMap<String, Vec<String>>) -
 fn order_cohesion(steps: &[Value], graph: &BTreeMap<String, Vec<String>>) -> Vec<Value> {
     let (active, skipped) = split(steps);
     let files: BTreeSet<String> = active.iter().map(file_of).collect();
-    let mut adj: BTreeMap<String, BTreeSet<String>> = files.iter().map(|f| (f.clone(), BTreeSet::new())).collect();
+    let mut adj: BTreeMap<String, BTreeSet<String>> =
+        files.iter().map(|f| (f.clone(), BTreeSet::new())).collect();
     for (file, deps) in graph {
         if !files.contains(file) {
             continue;
@@ -205,7 +257,13 @@ fn order_cohesion(steps: &[Value], graph: &BTreeMap<String, Vec<String>>) -> Vec
                 continue;
             }
             component.push(node.clone());
-            let mut next: Vec<String> = adj.get(&node).cloned().unwrap_or_default().into_iter().filter(|n| !visited.contains(n)).collect();
+            let mut next: Vec<String> = adj
+                .get(&node)
+                .cloned()
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|n| !visited.contains(n))
+                .collect();
             next.sort();
             stack.extend(next);
         }
@@ -258,7 +316,11 @@ fn order_cohesion(steps: &[Value], graph: &BTreeMap<String, Vec<String>>) -> Vec
 
 fn order_minimal_change(steps: &[Value], _graph: &BTreeMap<String, Vec<String>>) -> Vec<Value> {
     let (mut active, skipped) = split(steps);
-    active.sort_by_key(|s| crate::canon::get(s, "symbol_count").and_then(crate::canon::as_i64).unwrap_or(0));
+    active.sort_by_key(|s| {
+        crate::canon::get(s, "symbol_count")
+            .and_then(crate::canon::as_i64)
+            .unwrap_or(0)
+    });
     active.extend(skipped);
     active
 }
@@ -297,27 +359,46 @@ fn order_test_adjacent(steps: &[Value], _graph: &BTreeMap<String, Vec<String>>) 
 
 fn stem(path: &str) -> String {
     let base = path.rsplit('/').next().unwrap_or(path);
-    base.rsplit_once('.').map(|(s, _)| s.to_string()).unwrap_or_else(|| base.to_string())
+    base.rsplit_once('.')
+        .map(|(s, _)| s.to_string())
+        .unwrap_or_else(|| base.to_string())
 }
 
 fn has_test(step: &Value, bases: &BTreeSet<String>) -> i32 {
     let base = stem(&file_of(step));
-    let names = [format!("test_{base}"), format!("{base}_test"), format!("{base}_spec")];
-    if names.iter().any(|n| bases.contains(n)) { 1 } else { 0 }
+    let names = [
+        format!("test_{base}"),
+        format!("{base}_test"),
+        format!("{base}_spec"),
+    ];
+    if names.iter().any(|n| bases.contains(n)) {
+        1
+    } else {
+        0
+    }
 }
 
-pub fn explore(steps: &[Value], graph: &BTreeMap<String, Vec<String>>, num_beams: usize, stats: &BTreeMap<String, (i64, i64)>) -> Vec<Value> {
-    let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4);
+pub fn explore(
+    steps: &[Value],
+    graph: &BTreeMap<String, Vec<String>>,
+    num_beams: usize,
+    stats: &BTreeMap<String, (i64, i64)>,
+) -> Vec<Value> {
+    let cores = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(4);
     let cap = 3.max(12.min(cores));
     let n = num_beams.min(cap).max(1);
     let mut entries: Vec<&Strategy> = builtin().iter().collect();
-    let rate = |entry: &&Strategy| {
-        match stats.get(entry.name) {
-            None => -1.0,
-            Some((succ, fail)) => *succ as f64 / (*succ + *fail + 1) as f64,
-        }
+    let rate = |entry: &&Strategy| match stats.get(entry.name) {
+        None => -1.0,
+        Some((succ, fail)) => *succ as f64 / (*succ + *fail + 1) as f64,
     };
-    entries.sort_by(|a, b| rate(b).partial_cmp(&rate(a)).unwrap_or(std::cmp::Ordering::Equal));
+    entries.sort_by(|a, b| {
+        rate(b)
+            .partial_cmp(&rate(a))
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
     let ordered: Vec<(&str, &str, Vec<Value>)> = entries
         .iter()
         .map(|e| (e.name, e.description, (e.order)(steps, graph)))
@@ -334,7 +415,14 @@ pub fn explore(steps: &[Value], graph: &BTreeMap<String, Vec<String>>, num_beams
             .enumerate()
             .map(|(j, step)| {
                 crate::canon::obj(vec![
-                    ("step_index", Value::Int(crate::canon::get(step, "step_index").and_then(crate::canon::as_i64).unwrap_or(j as i64))),
+                    (
+                        "step_index",
+                        Value::Int(
+                            crate::canon::get(step, "step_index")
+                                .and_then(crate::canon::as_i64)
+                                .unwrap_or(j as i64),
+                        ),
+                    ),
                     ("path", Value::string(file_of(step))),
                     ("task", step.clone()),
                 ])

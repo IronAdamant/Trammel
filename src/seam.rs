@@ -1,4 +1,4 @@
-//! Cross-wave `SEAM_DEFECT_SIGNAL` and frozen seam contract refs (`IDEA-07`, Contract 8).
+//! Cross-wave `SEAM_DEFECT_SIGNAL` and frozen seam contract refs.
 //!
 //! First principles:
 //! - Wave `K` builders build against frozen seam contracts committed by Wave `K-1`.
@@ -114,7 +114,7 @@ pub fn parse_seam_contracts(args: &Value) -> Result<Vec<Value>, Failure> {
     Ok(out)
 }
 
-/// Handler for the `emit_seam_defect` MCP/CLI tool (Contract 8).
+/// Handler for the `emit_seam_defect` MCP/CLI tool.
 pub fn tool_emit_seam_defect(args: &Value, store: &mut Store) -> Result<Value, Failure> {
     let plan_id = req_i64(args, "plan_id")?;
     let seam_id = req_nonempty_str(args, "seam_id")?;

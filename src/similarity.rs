@@ -50,8 +50,14 @@ pub fn trigram_bag_cosine(a: &str, b: &str) -> f64 {
     if keys.is_empty() {
         return 1.0;
     }
-    let va: Vec<f64> = keys.iter().map(|key| *ca.get(*key).unwrap_or(&0.0)).collect();
-    let vb: Vec<f64> = keys.iter().map(|key| *cb.get(*key).unwrap_or(&0.0)).collect();
+    let va: Vec<f64> = keys
+        .iter()
+        .map(|key| *ca.get(*key).unwrap_or(&0.0))
+        .collect();
+    let vb: Vec<f64> = keys
+        .iter()
+        .map(|key| *cb.get(*key).unwrap_or(&0.0))
+        .collect();
     cosine(&va, &vb)
 }
 
@@ -137,7 +143,12 @@ fn abbrev(word: &str) -> &'static str {
 
 fn tech(word: &str) -> &'static [&'static str] {
     match word {
-        "websocket" => &["socket.io", "real-time transport", "event stream", "realtime"],
+        "websocket" => &[
+            "socket.io",
+            "real-time transport",
+            "event stream",
+            "realtime",
+        ],
         "merge" => &["combine", "integrate", "reconcile", "unify"],
         "conflict resolution" => &["ot", "crdt", "consistency", "merge"],
         "auth" => &["authentication", "authorization", "login", "token"],
@@ -155,7 +166,11 @@ pub fn expand_goal_terms(text: &str) -> String {
     let mut expanded = Vec::new();
     for word in text.to_lowercase().split_whitespace() {
         let mapped = abbrev(word);
-        expanded.push(if mapped.is_empty() { word.to_string() } else { mapped.to_string() });
+        expanded.push(if mapped.is_empty() {
+            word.to_string()
+        } else {
+            mapped.to_string()
+        });
         expanded.extend(tech(word).iter().map(|s| (*s).to_string()));
     }
     expanded
@@ -176,7 +191,11 @@ pub fn normalize_goal(text: &str) -> String {
         .split_whitespace()
         .map(|w| {
             let mapped = abbrev(w);
-            if mapped.is_empty() { w.to_string() } else { mapped.to_string() }
+            if mapped.is_empty() {
+                w.to_string()
+            } else {
+                mapped.to_string()
+            }
         })
         .collect::<Vec<_>>()
         .join(" ");
@@ -195,7 +214,11 @@ pub fn word_jaccard(a: &str, b: &str) -> f64 {
     }
     let inter = wa.intersection(&wb).count() as f64;
     let union = wa.union(&wb).count() as f64;
-    if union == 0.0 { 1.0 } else { inter / union }
+    if union == 0.0 {
+        1.0
+    } else {
+        inter / union
+    }
 }
 
 pub fn word_substring_score(a: &str, b: &str) -> f64 {
@@ -242,11 +265,25 @@ fn relation(word: &str) -> &str {
 /// entries -> entry. Both sides stem the same way, so `updat` meets `updat`.
 fn stem(word: &str) -> String {
     let n = word.len();
-    if n > 5 && word.ends_with("ing") { return word[..n - 3].to_string(); }
-    if n > 4 && word.ends_with("ies") { return format!("{}y", &word[..n - 3]); }
-    if n > 4 && ["ses", "xes", "ches", "shes"].iter().any(|s| word.ends_with(s)) { return word[..n - 2].to_string(); }
-    if n > 4 && word.ends_with("ed") { return word[..n - 2].to_string(); }
-    if n > 3 && word.ends_with('s') && !word.ends_with("ss") { return word[..n - 1].to_string(); }
+    if n > 5 && word.ends_with("ing") {
+        return word[..n - 3].to_string();
+    }
+    if n > 4 && word.ends_with("ies") {
+        return format!("{}y", &word[..n - 3]);
+    }
+    if n > 4
+        && ["ses", "xes", "ches", "shes"]
+            .iter()
+            .any(|s| word.ends_with(s))
+    {
+        return word[..n - 2].to_string();
+    }
+    if n > 4 && word.ends_with("ed") {
+        return word[..n - 2].to_string();
+    }
+    if n > 3 && word.ends_with('s') && !word.ends_with("ss") {
+        return word[..n - 1].to_string();
+    }
     word.to_string()
 }
 
@@ -257,18 +294,28 @@ pub fn concept_terms(text: &str) -> BTreeSet<String> {
     let mut spaced = String::new();
     let mut prev_lower = false;
     for ch in text.chars() {
-        if ch.is_uppercase() && prev_lower { spaced.push(' '); }
+        if ch.is_uppercase() && prev_lower {
+            spaced.push(' ');
+        }
         prev_lower = ch.is_lowercase();
         spaced.push(if ch.is_alphanumeric() { ch } else { ' ' });
     }
     let mut out = BTreeSet::new();
     for raw in spaced.to_lowercase().split_whitespace() {
         let mapped = abbrev(raw);
-        let words: Vec<&str> = if mapped.is_empty() { vec![raw] } else { mapped.split_whitespace().collect() };
+        let words: Vec<&str> = if mapped.is_empty() {
+            vec![raw]
+        } else {
+            mapped.split_whitespace().collect()
+        };
         for word in words {
-            if word.len() < 2 || STOPWORDS.contains(&word) { continue; }
+            if word.len() < 2 || STOPWORDS.contains(&word) {
+                continue;
+            }
             let term = verb(relation(&stem(verb(relation(word))))).to_string();
-            if !STOPWORDS.contains(&term.as_str()) { out.insert(term); }
+            if !STOPWORDS.contains(&term.as_str()) {
+                out.insert(term);
+            }
         }
     }
     out
@@ -277,10 +324,19 @@ pub fn concept_terms(text: &str) -> BTreeSet<String> {
 /// Dice overlap of two term sets. A query term the recipe's goal lacks but
 /// one of its files or symbols names (`context`) counts half: the same work
 /// described from the code side.
-pub fn concept_similarity(query: &BTreeSet<String>, recipe: &BTreeSet<String>, context: &BTreeSet<String>) -> f64 {
-    if query.is_empty() || recipe.is_empty() { return 0.0; }
+pub fn concept_similarity(
+    query: &BTreeSet<String>,
+    recipe: &BTreeSet<String>,
+    context: &BTreeSet<String>,
+) -> f64 {
+    if query.is_empty() || recipe.is_empty() {
+        return 0.0;
+    }
     let shared = query.intersection(recipe).count() as f64;
-    let via_code = query.iter().filter(|t| !recipe.contains(*t) && context.contains(*t)).count() as f64;
+    let via_code = query
+        .iter()
+        .filter(|t| !recipe.contains(*t) && context.contains(*t))
+        .count() as f64;
     (2.0 * (shared + 0.5 * via_code) / (query.len() + recipe.len()) as f64).min(1.0)
 }
 
@@ -296,18 +352,31 @@ mod tests {
 
     #[test]
     fn paraphrases_of_a_goal_meet() {
-        let want: BTreeSet<String> = ["below", "item", "list", "low", "stock"].iter().map(|s| s.to_string()).collect();
+        let want: BTreeSet<String> = ["below", "item", "list", "low", "stock"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
         assert_eq!(concept_terms("listing lowStock items_under"), want);
         // The miss seen in the handoff run: the text blend scored it under 0.55.
         let query = "report items with low stock under a threshold";
         assert!(goal_similarity(query, STORED) < 0.55);
         assert!(concept(query, STORED) >= 0.7, "{}", concept(query, STORED));
-        assert!(concept("fix failing auth tests", "repair the failing authentication test") >= 0.7);
+        assert!(
+            concept(
+                "fix failing auth tests",
+                "repair the failing authentication test"
+            ) >= 0.7
+        );
     }
 
     #[test]
     fn different_work_stays_below_the_recipe_threshold() {
-        for other in ["fix the login timeout in the auth module", "add a report of sales by region", "remove the threshold check from the store", "rename the config loader"] {
+        for other in [
+            "fix the login timeout in the auth module",
+            "add a report of sales by region",
+            "remove the threshold check from the store",
+            "rename the config loader",
+        ] {
             let score = concept(other, STORED).max(goal_similarity(other, STORED));
             assert!(score < 0.55, "{other}: {score}");
         }
@@ -321,7 +390,10 @@ mod tests {
         let plain = concept_similarity(&query, &recipe, &BTreeSet::new());
         let with_code = concept_similarity(&query, &recipe, &context);
         assert!(with_code > plain, "{plain} {with_code}");
-        assert_eq!(concept_similarity(&concept_terms("delete the cache"), &recipe, &context), 0.0);
+        assert_eq!(
+            concept_similarity(&concept_terms("delete the cache"), &recipe, &context),
+            0.0
+        );
     }
 
     #[test]

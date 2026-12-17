@@ -1,6 +1,6 @@
 # Trammel: project documentation index
 
-**Updated:** 2026-12-13
+**Updated:** 2026-12-17
 **Version:** 4.7.0 (Rust binary and npm; Cargo.toml is the source).
 **Purpose:** Dependency-aware planning, isolated verification, and recipe memory for coding agents. One std-only crate. Two binaries. 39 MCP tools, 16 primary. Store is `.trammel/`.
 
@@ -203,10 +203,18 @@ The Python package and its tooling left this repository in 4.0.0. Nothing here b
 | `src/lang/python_symbols/mod.rs` | Python symbol extraction |
 | `src/lang/symbols.rs` | Hand-written symbol scanners |
 | `src/lib.rs` | Crate root and version constants |
-| `src/capsule.rs` | FailureCapsule validation, safe path-scoped rollback_step/record_attempt, Stagnation Breaker |
-| `src/ledger.rs` | Uniform 5-state honest tool_ledger (PASS/FAIL/NOT_INSTALLED/UNSUPPORTED_ENV/NOT_RUN) |
-| `src/seam.rs` | Frozen seam contract refs and cross-wave SEAM_DEFECT_SIGNAL (reopen_count <= 1) |
-| `src/verify_fix.rs` | Two-phase causal fix verification (PRE_FIX_RED -> POST_FIX_GREEN) |
+| `src/attempt_fail.rs` | Failure-capsule attempt persistence and diff metadata |
+| `src/attempt_tools.rs` | Handlers for `record_attempt` and `rollback_step` |
+| `src/capsule.rs` | `FailureCapsule` validation and 3-question stagnation checks |
+| `src/ledger.rs` | 5-state `tool_ledger` (`PASS`/`FAIL`/`NOT_INSTALLED`/`UNSUPPORTED_ENV`/`NOT_RUN`) |
+| `src/seam.rs` | Frozen seam contract refs and cross-wave `SEAM_DEFECT_SIGNAL` (`reopen_count <= 1`) |
+| `src/snapshot.rs` | Pre-attempt byte snapshots and scope path validation |
+| `src/snapshot_git.rs` | Read-only git index inspection and `update-index --index-info` restore |
+| `src/snapshot_rollback.rs` | Byte-for-byte rollback execution from saved snapshots |
+| `src/testcounts.rs` | Test count parsing across 6 runners (zero-test and `strict_skips` checks) |
+| `src/testskip.rs` | Skipped/ignored test name extraction across 6 runners |
+| `src/verify_fix.rs` | Two-phase causal fix verification (`PRE_FIX_RED` -> `POST_FIX_GREEN`) |
+| `src/verify_fix_checks.rs` | Base build-error detection and phase helpers for `verify_fix` |
 | `src/main.rs` | trammel binary |
 | `src/mcp.rs` | Stdio MCP server |
 | `src/migrate.rs` | Read-only import of trammel.db |
@@ -291,7 +299,9 @@ The Python package and its tooling left this repository in 4.0.0. Nothing here b
 | `tests/four_claims.rs` | Four processes claim one store |
 | `tests/goldens/test_farm_decompose.json` | Frozen decompose output, timings removed |
 | `tests/npm_packages.rs` | npm names, bins, and release.yml publish order |
-| `tests/section2_evolution.rs` | Section 2 end-to-end tests: FailureCapsule/rollback/stagnation, seam defects, verify_fix, denominator honesty, tool_ledger, trajectories, #153 read non-creation, git locks, #190 doc parity |
+| `tests/rollback.rs` | Safe byte-snapshot rollback tests (dirty files, untracked files, staged index, single-use snapshots, no git working-tree writes) |
+| `tests/round6_verify.rs` | Skipped test handling, non-runner output, `verify_fix` base build-error rejection, zero-setup linked-worktree verify with `verified_line`, stagnation halt, plain words |
+| `tests/section2_evolution.rs` | End-to-end tests for capsules/rollback, seam defects, `verify_fix`, test counts, `tool_ledger`, trajectories, read-side non-creation, git locks, and doc parity |
 | `schemas/record_attempt.schema.json` | Result schema for record_attempt |
 | `schemas/rollback_step.schema.json` | Result schema for rollback_step |
 | `schemas/emit_seam_defect.schema.json` | Result schema for emit_seam_defect |

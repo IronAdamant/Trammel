@@ -702,7 +702,7 @@ fn denominator_honesty_tool_ledger_and_pa06_detached_worktree_guard() {
         "{}",
         stable(&zero_res)
     );
-    assert!(get(&zero_res, "denominator_failure")
+    assert!(get(&zero_res, "test_count_error")
         .and_then(as_str)
         .unwrap()
         .contains("0 tests executed"));
@@ -713,25 +713,41 @@ fn denominator_honesty_tool_ledger_and_pa06_detached_worktree_guard() {
         Some("FAIL")
     );
 
-    // 2. Unexpected skipped tests MUST fail closed despite exit 0.
+    // 2. Skipped tests pass by default (reporting skipped + skipped_tests) and fail under strict_skips.
     let skip_cmd = shell_cmd(
-        "echo running 3 tests& echo test result: ok. 2 passed; 0 failed; 1 ignored; 0 measured& exit /b 0",
-        "echo 'running 3 tests'; echo 'test result: ok. 2 passed; 0 failed; 1 ignored; 0 measured'; exit 0",
+        "echo running 3 tests& echo test a ... ok& echo test b ... ok& echo test slow ... ignored& echo test result: ok. 2 passed; 0 failed; 1 ignored; 0 measured& exit /b 0",
+        "echo 'running 3 tests'; echo 'test a ... ok'; echo 'test b ... ok'; echo 'test slow ... ignored'; echo 'test result: ok. 2 passed; 0 failed; 1 ignored; 0 measured'; exit 0",
+    );
+    let skip_pass = call_tool(
+        "verify_step",
+        obj(vec![
+            ("project_root", Value::string(dir.display().to_string())),
+            ("test_cmd", skip_cmd.clone()),
+        ]),
+        &dir,
+    )
+    .unwrap();
+    assert_eq!(get(&skip_pass, "success").and_then(as_bool), Some(true));
+    assert_eq!(get(&skip_pass, "skipped").and_then(as_i64), Some(1));
+    assert_eq!(
+        stable(get(&skip_pass, "skipped_tests").unwrap()),
+        r#"["slow"]"#
     );
     let skip_res = call_tool(
         "verify_step",
         obj(vec![
             ("project_root", Value::string(dir.display().to_string())),
             ("test_cmd", skip_cmd),
+            ("strict_skips", Value::Bool(true)),
         ]),
         &dir,
     )
     .unwrap();
     assert_eq!(get(&skip_res, "success").and_then(as_bool), Some(false));
-    assert!(get(&skip_res, "denominator_failure")
+    assert!(get(&skip_res, "test_count_error")
         .and_then(as_str)
         .unwrap()
-        .contains("1 unexpected skipped"));
+        .contains("strict_skips"));
     assert_eq!(
         get(&skip_res, "test_counts")
             .and_then(|c| get(c, "skipped"))
@@ -778,10 +794,12 @@ fn denominator_honesty_tool_ledger_and_pa06_detached_worktree_guard() {
         &dir,
     )
     .unwrap();
-    assert!(get(&warned, "worktree_warning")
-        .and_then(as_str)
-        .unwrap()
-        .contains("PA-06"));
+    let warn_text = get(&warned, "worktree_warning").and_then(as_str).unwrap();
+    assert!(warn_text.contains("committed snapshot"), "{warn_text}");
+    assert!(
+        !warn_text.contains("PA-06"),
+        "plain words only: {warn_text}"
+    );
 
     // Detach HEAD and invoke preflight_uncommitted: true -> refused fail-closed.
     git(&dir, &["checkout", "-q", "--detach", "HEAD"]);

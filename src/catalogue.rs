@@ -9,7 +9,12 @@ use crate::json::Value;
 /// `a|b|c` for a string enum.
 type Param = (&'static str, &'static str, bool, &'static str);
 
-const ROOT: Param = ("project_root", "string", false, "Project directory. Default: the server's working directory.");
+const ROOT: Param = (
+    "project_root",
+    "string",
+    false,
+    "Project or worktree directory. Default: the server's working directory.",
+);
 
 const PLAN: &[Param] = &[
     ("goal", "string", true, "What to change, in plain words. Name the files when you know them (paths, file names such as game.rs, `module` names, crate::paths): the plan starts from those. A path that does not exist yet is a create step when the goal creates something (\"a.py uses b.py\" orders them)."),
@@ -30,9 +35,24 @@ const PLAN: &[Param] = &[
 
 const FULL: Param = ("full", "boolean", false, "Return every field (symbols, rationale, dependency graph, analysis details). Default false: a compact reply.");
 
-const PLAN_ID: Param = ("plan_id", "integer", true, "Plan id from start_plan or list_plans.");
-const STEP_ID: Param = ("step_id", "integer", true, "The step's `id` from start_plan, get_plan or available_steps (not step_index).");
-const AGENT_ID: Param = ("agent_id", "string", true, "Stable name for the calling agent, e.g. its session or role.");
+const PLAN_ID: Param = (
+    "plan_id",
+    "integer",
+    true,
+    "Plan id from start_plan or list_plans.",
+);
+const STEP_ID: Param = (
+    "step_id",
+    "integer",
+    true,
+    "The step's `id` from start_plan, get_plan or available_steps (not step_index).",
+);
+const AGENT_ID: Param = (
+    "agent_id",
+    "string",
+    true,
+    "Stable name for the calling agent, e.g. its session or role.",
+);
 
 const VERIFY: &[Param] = &[
     ("test_cmd", "cmd", false, "Test command as a string or argv array. Default: .trammel.json test_cmd, else the language default (python -m unittest, cargo test, npm test, go test ./...)."),
@@ -40,6 +60,7 @@ const VERIFY: &[Param] = &[
     ("full_output", "boolean", false, "Return the whole test output instead of 4 KB head and tail."),
     ("timeout_s", "number", false, "Seconds the test command may run before it and every process it started are stopped. Default: verify_timeout_s in .trammel.json, else 300; at most 21600."),
     ("ref", "string", false, "Verify a clean checkout of this commit (branch, tag, id, e.g. HEAD) instead of the working tree: tracked files only, line endings as a fresh checkout makes them. Your index and worktrees are not touched."),
+    ("strict_skips", "boolean", false, "When true, fail the run if any test is skipped or ignored. Default false: skipped tests are reported in skipped/skipped_tests without failing a pass."),
 ];
 
 struct Tool {
@@ -60,7 +81,7 @@ const TOOLS: &[Tool] = &[
         params: &[PLAN_ID, FULL], extra: &[] },
     Tool { name: "resume", description: "get_plan plus next_step: the first step with no passing verify_step (and not passed or skipped). Use it to continue a plan after a context summary or a handoff.",
         params: &[PLAN_ID, FULL], extra: &[] },
-    Tool { name: "history", description: "Beam outcomes recorded for a plan by the goal command (`trammel GOAL`) or migrated from 3.x: variant, steps completed, success, failure reason.",
+    Tool { name: "history", description: "Beam outcomes recorded for a plan by the goal command (`trammel GOAL`): variant, steps completed, success, failure reason.",
         params: &[PLAN_ID], extra: &[] },
     Tool { name: "add_note", description: "Leave a free-text note on a plan for whoever picks it up next: what you did, what is left, what to watch out for. get_plan and resume return the notes.",
         params: &[PLAN_ID, ("text", "string", true, "The note, a few sentences."), ("agent_id", "string", false, "Who wrote it."), ("step_id", "integer", false, "The step `id` it is about.")], extra: &[] },
@@ -74,16 +95,16 @@ const TOOLS: &[Tool] = &[
         params: &[("plan_a_id", "integer", true, "First plan id."), ("plan_b_id", "integer", true, "Second plan id."), ("strategy", "sequential|interleave", false, "Default sequential.")], extra: &[] },
     Tool { name: "export_plan", description: "Return a saved plan as a trammel.plan document (steps with their id and last verification), and write it to path when given.",
         params: &[PLAN_ID, ("path", "string", false, "File to write the JSON to.")], extra: &[] },
-    Tool { name: "verify_step", description: "Does this commit pass? Check the commit you are about to push or merge (ref: \"HEAD\"), or the working tree as it is: the tests run in a clean copy, never in your tree, and no plan is needed. The reply says PASS or FAIL in summary, emits a 5-state tool_ledger and parsed test_counts (failing closed on 0 executed tests or unexpected skips), lists each failed test with its message, and keeps a receipt keyed by the exact tree, command and environment; evidence is the pointer for a claim. verify_fix: true runs two-phase causal proof (PRE_FIX_RED on base_ref then POST_FIX_GREEN on the patched tree). The same tree and command asked again answers at once from the receipt (stored, with when it ran); rerun: true runs it again. Blocks until the run ends; waitSeconds returns a job_id early. edits checks files before you write them. With plan_id and step_id the outcome is also stored on that plan step. The copy keeps its build cache, so reruns rebuild only what changed.",
-        params: &[("edits", "edits", false, "Files to write in the copy: [{path, content}], content is the whole new file."), ("waitSeconds", "number", false, "Return after this many seconds with a job_id if the run has not ended; job_status then waits for it. Default: wait until it ends."), ("background", "boolean", false, "Same as waitSeconds: 0."), ("plan_id", "integer", false, "With step_id: store the outcome on that plan step; a pass marks it passed."), ("step_id", "integer", false, "The step `id` from start_plan, get_plan or resume (not step_index). Needs plan_id."), ("rerun", "boolean", false, "Run even when a receipt for this exact tree and command exists."), ("verify_fix", "boolean", false, "Run two-phase causal fix verification: PRE_FIX_RED on base_ref then POST_FIX_GREEN on the patched tree; rejects tautological green-on-base as NON_CAUSAL_TEST_FAIL."), ("base_ref", "string", false, "Clean base commit ref for verify_fix phase 1. Default: ref or HEAD."), ("test_edits", "edits", false, "Regression test edits applied in both verify_fix phases."), ("test_files", "string[]", false, "Working-tree test paths overlaid onto base_ref during verify_fix phase 1."), ("preflight_uncommitted", "boolean", false, "Fail closed if invoked inside a detached-HEAD worktree or with ref set during uncommitted-diff preflight.")], extra: &[VERIFY] },
-    Tool { name: "record_attempt", description: "Snapshot step-scoped files before a generation starts, record a validated <=12-line FailureCapsule with 5-way failure_class and brief_attribution_checked on failure, and evaluate the 3-question Stagnation Circuit Breaker after Gen 2 failure.",
-        params: &[PLAN_ID, STEP_ID, ("phase", "start|pass|fail", false, "Attempt phase. Defaults to fail when capsule fields are given, else start."), ("attempt", "string", false, "Generation label matching gen-N, e.g. gen-1 or gen-2."), ("files", "string[]", false, "Declared step files relative to project_root. Default: step's planned file."), ("capsule", "object", false, "Structured FailureCapsule object with attempt, failure_class, next_role, brief_attribution_checked, failing_command, error_signature, causal_fact, forbidden_dead_end, guardrail and optional target_scope."), ("failure_class", "deterministic_regression|intermittent_flake|mutation_survivor|slo_regression|harness_or_fixture_defect", false, "5-way failure classification."), ("next_role", "builder|runner|debugger|coordinator|human", false, "Deterministic next role for recovery."), ("brief_attribution_checked", "boolean", false, "Must be true before recording a worker failure."), ("failing_command", "string", false, "Single-line failing command, up to 240 chars."), ("error_signature", "string", false, "Single-line normalized error, up to 200 chars."), ("causal_fact", "string", false, "Single-line observed root cause, up to 240 chars."), ("forbidden_dead_end", "string", false, "Single-line disallowed retry shortcut, up to 240 chars."), ("guardrail", "string", false, "Single-line invariant the next generation must uphold, up to 240 chars."), ("target_scope", "string[]", false, "Project-relative paths scoped by the capsule."), ("stagnation", "object", false, "3-question stagnation answers {state_advanced, hypothesis_falsified, structurally_different} after Gen 2 failure."), ("state_advanced", "boolean", false, "Stagnation Q1: did verified on-disk state measurably advance?"), ("hypothesis_falsified", "boolean", false, "Stagnation Q2: was a causal hypothesis empirically falsified?"), ("structurally_different", "boolean", false, "Stagnation Q3: is the next attempt structurally different?")], extra: &[] },
-    Tool { name: "rollback_step", description: "Safely roll back changes strictly inside a step's declared files using git restore --source=HEAD --staged --worktree on tracked files and removing only worker-created untracked files. Never runs git reset --hard and leaves unrelated dirty or pre-existing untracked files untouched.",
-        params: &[PLAN_ID, STEP_ID, ("files", "string[]", false, "Declared step files relative to project_root to roll back. Default: latest attempt or planned step file."), ("dry_run", "boolean", false, "Preview paths that would be restored or removed without touching disk."), ("agent_id", "string", false, "Agent recording the rollback note."), ("capsule", "object", false, "Optional FailureCapsule to validate and record atomically with rollback."), ("stagnation", "object", false, "Optional 3-question stagnation answers when recording a Gen 2 failure capsule.")], extra: &[] },
+    Tool { name: "verify_step", description: "Run tests on a commit (ref: \"HEAD\") or working tree in a clean copy—no plan or prior store setup needed (creates the store on first run, including for linked worktrees). Keeps a receipt and returns receipt_id, evidence, and verified_line (ready to paste under `verified:` in a hand-back). Parses test_counts (failing on 0 executed tests; skipped tests pass unless strict_skips: true, with up to 10 names in skipped_tests; non-runner output uses exit code and says \"no test counts recognised\"). verify_fix: true proves a failing test on base_ref turns green after the fix (base build errors report \"the base could not be built\"). Repeats on the same tree and command answer from the stored receipt unless rerun: true.",
+        params: &[("worktree_root", "string", false, "Alias for project_root when verifying a named or linked worktree."), ("edits", "edits", false, "Files to write in the copy: [{path, content}], content is the whole new file."), ("waitSeconds", "number", false, "Return after this many seconds with a job_id if the run has not ended; job_status then waits for it. Default: wait until it ends."), ("background", "boolean", false, "Same as waitSeconds: 0."), ("plan_id", "integer", false, "With step_id: store the outcome on that plan step; a pass marks it passed."), ("step_id", "integer", false, "The step `id` from start_plan, get_plan or resume (not step_index). Needs plan_id."), ("rerun", "boolean", false, "Run even when a receipt for this exact tree and command exists."), ("verify_fix", "boolean", false, "Run two-phase fix verification: requires a failing test on base_ref then a pass on the patched tree; rejects passing base tests and base build errors."), ("base_ref", "string", false, "Clean base commit ref for verify_fix phase 1. Default: ref or HEAD."), ("test_edits", "edits", false, "Regression test edits applied in both verify_fix phases."), ("test_files", "string[]", false, "Working-tree test paths overlaid onto base_ref during verify_fix phase 1."), ("preflight_uncommitted", "boolean", false, "Refuse to run inside a detached-HEAD worktree or with ref set during uncommitted-diff preflight.")], extra: &[VERIFY] },
+    Tool { name: "record_attempt", description: "Save pre-attempt file bytes and git index entries before an attempt starts (phase: \"start\"), close the snapshot on pass, or record a <=12-line FailureCapsule on fail. After a second failure, stops the next phase: \"start\" until all three progress checks (state_advanced, hypothesis_falsified, structurally_different) are answered true.",
+        params: &[PLAN_ID, STEP_ID, ("phase", "start|pass|fail", false, "Attempt phase. Defaults to fail when capsule fields are given, else start."), ("attempt", "string", false, "Generation label matching gen-N, e.g. gen-1 or gen-2."), ("files", "string[]", false, "Declared step files relative to project_root. Default: step's planned file."), ("capsule", "object", false, "Structured FailureCapsule object with attempt, failure_class, next_role, brief_attribution_checked, failing_command, error_signature, causal_fact, forbidden_dead_end, guardrail and optional target_scope."), ("failure_class", "deterministic_regression|intermittent_flake|mutation_survivor|slo_regression|harness_or_fixture_defect", false, "5-way failure classification."), ("next_role", "builder|runner|debugger|coordinator|human", false, "Next role for recovery."), ("brief_attribution_checked", "boolean", false, "Must be true before recording a worker failure."), ("failing_command", "string", false, "Single-line failing command, up to 240 chars."), ("error_signature", "string", false, "Single-line normalized error, up to 200 chars."), ("causal_fact", "string", false, "Single-line observed root cause, up to 240 chars."), ("forbidden_dead_end", "string", false, "Single-line disallowed retry shortcut, up to 240 chars."), ("guardrail", "string", false, "Single-line invariant the next generation must uphold, up to 240 chars."), ("target_scope", "string[]", false, "Project-relative paths scoped by the capsule."), ("stagnation", "object", false, "Three progress checks {state_advanced, hypothesis_falsified, structurally_different} required to continue after a second failure."), ("state_advanced", "boolean", false, "Did verified on-disk state measurably advance?"), ("hypothesis_falsified", "boolean", false, "Was a causal hypothesis empirically falsified?"), ("structurally_different", "boolean", false, "Is the next attempt structurally different?")], extra: &[] },
+    Tool { name: "rollback_step", description: "Restore only files changed during an attempt back to their exact pre-attempt bytes saved by record_attempt (phase: \"start\"), restore their git index entries, and delete only files created during the attempt. Pre-existing dirty and untracked files are never destroyed; with no open start snapshot, changes nothing and explains how to take one.",
+        params: &[PLAN_ID, STEP_ID, ("files", "string[]", false, "Declared step files relative to project_root to roll back. Default: files in the open start snapshot."), ("dry_run", "boolean", false, "Preview paths that would be restored or removed without touching disk."), ("agent_id", "string", false, "Agent recording the rollback note."), ("capsule", "object", false, "Optional FailureCapsule to validate and record atomically with rollback."), ("stagnation", "object", false, "Optional three progress checks when recording a Gen 2 failure capsule.")], extra: &[] },
     Tool { name: "emit_seam_defect", description: "Emit a cross-wave SEAM_DEFECT_SIGNAL against a frozen seam contract, reopening affected upstream steps when reopen_count <= 1 and transitioning to HALT_ESCALATE on a second signal for the same seam_id.",
         params: &[PLAN_ID, ("seam_id", "string", true, "Identifier of the frozen seam contract."), ("reporter_agent", "string", true, "Agent reporting the seam conflict."), ("reporter_wave", "string", true, "Downstream wave label, e.g. wave-2."), ("conflicting_clause", "string", true, "Exact frozen contract clause that conflicted."), ("empirical_evidence", "string", true, "Observed file:line or failing proof of the conflict."), ("proposed_contract_delta", "string", true, "Proposed update to resolve the seam contract."), ("affected_paths", "string[]", true, "Project-relative upstream paths affected by the seam defect."), ("upstream_step_ids", "integer[]", false, "Explicit upstream step ids to reopen; default matches affected_paths and seam_refs.")], extra: &[] },
-    Tool { name: "find_receipt", description: "Did suite X pass on commit Y? Look up verify_step receipts without running anything: by ref (a commit; default the working tree as it is now) and test_cmd, or by receipt_id. Each receipt says passed or failed, when it ran, whether this environment matches, and its evidence pointer for a claim.",
-        params: &[("ref", "string", false, "Commit, branch or tag. Default: the working tree as it is now."), ("test_cmd", "cmd", false, "Only receipts of this command. Default: any command."), ("receipt_id", "integer", false, "One receipt by its id (receipt.id in a verify_step reply)."), ("limit", "integer", false, "Default 5.")], extra: &[] },
+    Tool { name: "find_receipt", description: "Did suite X pass on commit Y? Look up verify_step receipts without running anything: by ref (a commit; default the working tree as it is now) and test_cmd, or by receipt_id. Each receipt says passed or failed, when it ran, whether this environment matches, its evidence pointer, and verified_line when passed.",
+        params: &[("worktree_root", "string", false, "Alias for project_root when looking up receipts for a named worktree."), ("ref", "string", false, "Commit, branch or tag. Default: the working tree as it is now."), ("test_cmd", "cmd", false, "Only receipts of this command. Default: any command."), ("receipt_id", "integer", false, "One receipt by its id (receipt_id or receipt.id in a verify_step reply)."), ("limit", "integer", false, "Default 5.")], extra: &[] },
     Tool { name: "job_status", description: "Wait for a verify job and get its result. Call it once: it waits until the job ends (completed, failed or cancelled, with the verify result) and returns. Do not poll. waitSeconds: 0 reads progress at once.",
         params: &[("job_id", "string", true, "Id from verify_step."), ("waitSeconds", "number", false, "Seconds to wait before answering if the job is still running. Default: until it ends (at most six hours).")], extra: &[] },
     Tool { name: "cancel_job", description: "Stop a verify job: its test command and every process it started are stopped. job_status then returns the cancelled result.",
@@ -135,20 +156,43 @@ pub fn input_schema(name: &str) -> Value {
     let mut properties = Vec::new();
     let mut required = Vec::new();
     if let Some(tool) = find(name) {
-        for (key, ty, needed, text) in tool.params.iter().chain(tool.extra.iter().flat_map(|group| group.iter())).chain(std::iter::once(&ROOT)) {
-            if properties.iter().any(|(k, _): &(String, Value)| k == key) { continue; }
+        for (key, ty, needed, text) in tool
+            .params
+            .iter()
+            .chain(tool.extra.iter().flat_map(|group| group.iter()))
+            .chain(std::iter::once(&ROOT))
+        {
+            if properties.iter().any(|(k, _): &(String, Value)| k == key) {
+                continue;
+            }
             properties.push((key.to_string(), property(ty, text)));
-            if *needed { required.push(Value::string(*key)); }
+            if *needed {
+                required.push(Value::string(*key));
+            }
         }
     }
-    let mut fields = vec![("type", Value::string("object")), ("properties", Value::Object(properties))];
-    if !required.is_empty() { fields.push(("required", Value::Array(required))); }
+    let mut fields = vec![
+        ("type", Value::string("object")),
+        ("properties", Value::Object(properties)),
+    ];
+    if !required.is_empty() {
+        fields.push(("required", Value::Array(required)));
+    }
     obj(fields)
 }
 
 /// Names of the required arguments, for tests and error hints.
 pub fn required(name: &str) -> Vec<&'static str> {
-    find(name).map(|tool| tool.params.iter().chain(tool.extra.iter().flat_map(|g| g.iter())).filter(|p| p.2).map(|p| p.0).collect()).unwrap_or_default()
+    find(name)
+        .map(|tool| {
+            tool.params
+                .iter()
+                .chain(tool.extra.iter().flat_map(|g| g.iter()))
+                .filter(|p| p.2)
+                .map(|p| p.0)
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 pub fn names() -> Vec<&'static str> {
@@ -163,31 +207,71 @@ fn property(ty: &str, text: &str) -> Value {
     let d = ("description", Value::string(text));
     let string = || obj(vec![("type", Value::string("string"))]);
     match ty {
-        "string[]" => obj(vec![("type", Value::string("array")), ("items", string()), d]),
-        "integer[]" => obj(vec![("type", Value::string("array")), ("items", obj(vec![("type", Value::string("integer"))])), d]),
-        "object[]" => obj(vec![("type", Value::string("array")), ("items", obj(vec![("type", Value::string("object"))])), d]),
-        "cmd" => obj(vec![("type", Value::Array(vec![Value::string("string"), Value::string("array")])), ("items", string()), d]),
+        "string[]" => obj(vec![
+            ("type", Value::string("array")),
+            ("items", string()),
+            d,
+        ]),
+        "integer[]" => obj(vec![
+            ("type", Value::string("array")),
+            ("items", obj(vec![("type", Value::string("integer"))])),
+            d,
+        ]),
+        "object[]" => obj(vec![
+            ("type", Value::string("array")),
+            ("items", obj(vec![("type", Value::string("object"))])),
+            d,
+        ]),
+        "cmd" => obj(vec![
+            (
+                "type",
+                Value::Array(vec![Value::string("string"), Value::string("array")]),
+            ),
+            ("items", string()),
+            d,
+        ]),
         "edits" => obj(vec![
             ("type", Value::string("array")),
-            ("items", obj(vec![
-                ("type", Value::string("object")),
-                ("properties", obj(vec![("path", string()), ("content", string())])),
-                ("required", Value::Array(vec![Value::string("path"), Value::string("content")])),
-            ])),
+            (
+                "items",
+                obj(vec![
+                    ("type", Value::string("object")),
+                    (
+                        "properties",
+                        obj(vec![("path", string()), ("content", string())]),
+                    ),
+                    (
+                        "required",
+                        Value::Array(vec![Value::string("path"), Value::string("content")]),
+                    ),
+                ]),
+            ),
             d,
         ]),
         "steps" => obj(vec![
             ("type", Value::string("array")),
-            ("items", obj(vec![
-                ("type", Value::string("object")),
-                ("properties", obj(vec![("step_id", obj(vec![("type", Value::string("integer"))])), ("status", string())])),
-                ("required", Value::Array(vec![Value::string("step_id")])),
-            ])),
+            (
+                "items",
+                obj(vec![
+                    ("type", Value::string("object")),
+                    (
+                        "properties",
+                        obj(vec![
+                            ("step_id", obj(vec![("type", Value::string("integer"))])),
+                            ("status", string()),
+                        ]),
+                    ),
+                    ("required", Value::Array(vec![Value::string("step_id")])),
+                ]),
+            ),
             d,
         ]),
         enumerated if enumerated.contains('|') => obj(vec![
             ("type", Value::string("string")),
-            ("enum", Value::Array(enumerated.split('|').map(Value::string).collect())),
+            (
+                "enum",
+                Value::Array(enumerated.split('|').map(Value::string).collect()),
+            ),
             d,
         ]),
         plain => obj(vec![("type", Value::string(plain)), d]),
@@ -204,9 +288,20 @@ mod tests {
         listed.sort();
         assert_eq!(listed, crate::tools::all_names());
         for name in names() {
-            assert!(description(name).len() > 20, "{name} needs a real description");
+            assert!(
+                description(name).len() > 20,
+                "{name} needs a real description"
+            );
             let schema = input_schema(name);
-            let props = crate::canon::get(&schema, "properties").and_then(|p| if let Value::Object(f) = p { Some(f.len()) } else { None }).unwrap_or(0);
+            let props = crate::canon::get(&schema, "properties")
+                .and_then(|p| {
+                    if let Value::Object(f) = p {
+                        Some(f.len())
+                    } else {
+                        None
+                    }
+                })
+                .unwrap_or(0);
             assert!(props >= 1, "{name} has no properties");
         }
     }
@@ -215,28 +310,49 @@ mod tests {
     /// pasted in (`id` once became "uid=197609(miko5) gid=..."), or a
     /// backticked word removed, which leaves a gap or an empty pair.
     pub(crate) fn damage(text: &str) -> Option<String> {
-        for marker in ["uid=", "gid=", "groups=", "``", "  ", " ,", " . ", "( )", "()", "$(", "\t"] {
-            if text.contains(marker) { return Some(format!("contains {marker:?}")); }
+        for marker in [
+            "uid=", "gid=", "groups=", "``", "  ", " ,", " . ", "( )", "()", "$(", "\t",
+        ] {
+            if text.contains(marker) {
+                return Some(format!("contains {marker:?}"));
+            }
         }
-        if text.matches('`').count() % 2 == 1 { return Some("has an unpaired backtick".into()); }
-        if text != text.trim() { return Some("starts or ends with a space".into()); }
+        if text.matches('`').count() % 2 == 1 {
+            return Some("has an unpaired backtick".into());
+        }
+        if text != text.trim() {
+            return Some("starts or ends with a space".into());
+        }
         None
     }
 
     #[test]
     fn no_description_was_damaged_by_a_shell() {
-        let mut texts: Vec<(String, &str)> = vec![("instructions".into(), crate::mcp::INSTRUCTIONS)];
+        let mut texts: Vec<(String, &str)> =
+            vec![("instructions".into(), crate::mcp::INSTRUCTIONS)];
         for tool in TOOLS {
             texts.push((tool.name.to_string(), tool.description));
-            for (key, _, _, text) in tool.params.iter().chain(tool.extra.iter().flat_map(|g| g.iter())).chain(std::iter::once(&ROOT)) {
+            for (key, _, _, text) in tool
+                .params
+                .iter()
+                .chain(tool.extra.iter().flat_map(|g| g.iter()))
+                .chain(std::iter::once(&ROOT))
+            {
                 texts.push((format!("{}.{key}", tool.name), text));
             }
         }
         for (place, text) in texts {
-            assert!(damage(text).is_none(), "{place}: {} in {text:?}", damage(text).unwrap());
+            assert!(
+                damage(text).is_none(),
+                "{place}: {} in {text:?}",
+                damage(text).unwrap()
+            );
         }
         // The fault that shipped in 4.5.x is caught.
-        assert!(damage("The step uid=197609(miko5) gid=197609 groups=197609 from get_plan or resume").is_some());
+        assert!(damage(
+            "The step uid=197609(miko5) gid=197609 groups=197609 from get_plan or resume"
+        )
+        .is_some());
         assert!(damage("The step  from get_plan or resume").is_some());
     }
 
@@ -248,21 +364,43 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let store = dir.join(".trammel");
-        let no_op = Value::Array(crate::harness::no_op_cmd().into_iter().map(Value::String).collect());
+        let no_op = Value::Array(
+            crate::harness::no_op_cmd()
+                .into_iter()
+                .map(Value::String)
+                .collect(),
+        );
         for name in names() {
-            let mut args = obj(vec![("project_root", Value::string(dir.display().to_string())), ("test_cmd", no_op.clone())]);
+            let mut args = obj(vec![
+                ("project_root", Value::string(dir.display().to_string())),
+                ("test_cmd", no_op.clone()),
+            ]);
             let mut asked = Vec::new();
             for _ in 0..12 {
                 match crate::tools::call(name, &args, &dir, Some(&store), false) {
                     Err(failure) if failure.code == "missing_argument" => {
                         let key = failure.message.split(' ').next().unwrap().to_string();
-                        assert!(failure.hint.contains(&key), "{name}: hint should name {key}: {}", failure.hint);
-                        let ty = find(name).unwrap().params.iter().chain(find(name).unwrap().extra.iter().flat_map(|g| g.iter())).find(|p| p.0 == key).map(|p| p.1).unwrap_or("string");
+                        assert!(
+                            failure.hint.contains(&key),
+                            "{name}: hint should name {key}: {}",
+                            failure.hint
+                        );
+                        let ty = find(name)
+                            .unwrap()
+                            .params
+                            .iter()
+                            .chain(find(name).unwrap().extra.iter().flat_map(|g| g.iter()))
+                            .find(|p| p.0 == key)
+                            .map(|p| p.1)
+                            .unwrap_or("string");
                         let dummy = match ty {
                             "integer" => Value::Int(1),
                             "string[]" => Value::Array(vec![Value::string("x")]),
                             "integer[]" => Value::Array(vec![Value::Int(1)]),
-                            "steps" => Value::Array(vec![obj(vec![("step_id", Value::Int(1)), ("status", Value::string("passed"))])]),
+                            "steps" => Value::Array(vec![obj(vec![
+                                ("step_id", Value::Int(1)),
+                                ("status", Value::string("passed")),
+                            ])]),
                             t if t.contains('|') => Value::string(t.split('|').next().unwrap()),
                             _ => Value::string("x"),
                         };

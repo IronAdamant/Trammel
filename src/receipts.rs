@@ -30,9 +30,25 @@ pub const KEEP: usize = 400;
 
 /// Environment variables that change what a build or test run does.
 pub const ENV_VARS: &[&str] = &[
-    "RUSTFLAGS", "RUSTDOCFLAGS", "CARGO_BUILD_TARGET", "CARGO_PROFILE", "CARGO_FEATURES",
-    "PYTHONPATH", "VIRTUAL_ENV", "NODE_ENV", "NODE_OPTIONS", "GOFLAGS", "GOOS", "GOARCH",
-    "CGO_ENABLED", "CC", "CXX", "CFLAGS", "CXXFLAGS", "JAVA_HOME", "CI",
+    "RUSTFLAGS",
+    "RUSTDOCFLAGS",
+    "CARGO_BUILD_TARGET",
+    "CARGO_PROFILE",
+    "CARGO_FEATURES",
+    "PYTHONPATH",
+    "VIRTUAL_ENV",
+    "NODE_ENV",
+    "NODE_OPTIONS",
+    "GOFLAGS",
+    "GOOS",
+    "GOARCH",
+    "CGO_ENABLED",
+    "CC",
+    "CXX",
+    "CFLAGS",
+    "CXXFLAGS",
+    "JAVA_HOME",
+    "CI",
 ];
 
 /// The exact tree a run tests.
@@ -59,57 +75,141 @@ fn git(root: &Path, args: &[&str]) -> Option<Vec<u8>> {
     out.status.success().then_some(out.stdout)
 }
 
-fn short(id: &str) -> &str { &id[..id.len().min(12)] }
+fn short(id: &str) -> &str {
+    &id[..id.len().min(12)]
+}
 
 /// The tree a verify of `root` tests: `commit` (a resolved `ref`) or the
 /// working tree, plus `edits`.
 pub fn tree(root: &Path, commit: Option<&str>, edits: &[(String, String)]) -> Tree {
     let mut tree = match commit {
-        Some(id) => Tree { id: format!("commit:{id}"), commit: Some(id.to_string()), head: Some(id.to_string()), dirty: None, label: format!("commit {}", short(id)) },
+        Some(id) => Tree {
+            id: format!("commit:{id}"),
+            commit: Some(id.to_string()),
+            head: Some(id.to_string()),
+            dirty: None,
+            label: format!("commit {}", short(id)),
+        },
         None => working_tree(root),
     };
     if !edits.is_empty() {
         let mut text = String::new();
-        for (path, content) in edits { text.push_str(&format!("{path}\0{}\0", sha256_hex(content.as_bytes()))); }
-        tree.id.push_str(&format!("+edits:{}", &sha256_hex(text.as_bytes())[..16]));
+        for (path, content) in edits {
+            text.push_str(&format!("{path}\0{}\0", sha256_hex(content.as_bytes())));
+        }
+        tree.id
+            .push_str(&format!("+edits:{}", &sha256_hex(text.as_bytes())[..16]));
         tree.commit = None;
-        tree.label.push_str(&format!(" with {} edit(s) applied", edits.len()));
+        tree.label
+            .push_str(&format!(" with {} edit(s) applied", edits.len()));
     }
     tree
 }
 
 fn working_tree(root: &Path) -> Tree {
-    let head = git(root, &["rev-parse", "--verify", "-q", "HEAD"]).map(|b| String::from_utf8_lossy(&b).trim().to_string()).filter(|h| !h.is_empty());
-    let Some(head) = head else { return files_tree(root) };
-    let prefix = git(root, &["rev-parse", "--show-prefix"]).map(|b| String::from_utf8_lossy(&b).trim().trim_end_matches('/').to_string()).unwrap_or_default();
-    let place = if prefix.is_empty() { String::new() } else { format!(":{prefix}") };
+    let head = git(root, &["rev-parse", "--verify", "-q", "HEAD"])
+        .map(|b| String::from_utf8_lossy(&b).trim().to_string())
+        .filter(|h| !h.is_empty());
+    let Some(head) = head else {
+        return files_tree(root);
+    };
+    let prefix = git(root, &["rev-parse", "--show-prefix"])
+        .map(|b| {
+            String::from_utf8_lossy(&b)
+                .trim()
+                .trim_end_matches('/')
+                .to_string()
+        })
+        .unwrap_or_default();
+    let place = if prefix.is_empty() {
+        String::new()
+    } else {
+        format!(":{prefix}")
+    };
     // The Trammel store may sit in the project; its writes are not a change.
     let skip = ":(exclude).trammel";
-    let diff = git(root, &["diff", "HEAD", "--binary", "--no-ext-diff", "--no-textconv", "--no-color", "--no-renames", "--", ".", skip]);
-    let untracked = git(root, &["ls-files", "-z", "--others", "--exclude-standard", "--", ".", skip]);
-    let (Some(diff), Some(untracked)) = (diff, untracked) else { return files_tree(root) };
-    let others: Vec<String> = String::from_utf8_lossy(&untracked).split('\0').filter(|p| !p.is_empty()).map(String::from).collect();
+    let diff = git(
+        root,
+        &[
+            "diff",
+            "HEAD",
+            "--binary",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--no-color",
+            "--no-renames",
+            "--",
+            ".",
+            skip,
+        ],
+    );
+    let untracked = git(
+        root,
+        &[
+            "ls-files",
+            "-z",
+            "--others",
+            "--exclude-standard",
+            "--",
+            ".",
+            skip,
+        ],
+    );
+    let (Some(diff), Some(untracked)) = (diff, untracked) else {
+        return files_tree(root);
+    };
+    let others: Vec<String> = String::from_utf8_lossy(&untracked)
+        .split('\0')
+        .filter(|p| !p.is_empty())
+        .map(String::from)
+        .collect();
     if diff.is_empty() && others.is_empty() {
-        return Tree { id: format!("commit:{head}{place}"), commit: Some(head.clone()), label: format!("commit {} (clean)", short(&head)), head: Some(head), dirty: None };
+        return Tree {
+            id: format!("commit:{head}{place}"),
+            commit: Some(head.clone()),
+            label: format!("commit {} (clean)", short(&head)),
+            head: Some(head),
+            dirty: None,
+        };
     }
     let mut bytes = diff;
     for rel in &others {
-        let content = std::fs::read(root.join(rel)).map(|b| sha256_hex(&b)).unwrap_or_default();
+        let content = std::fs::read(root.join(rel))
+            .map(|b| sha256_hex(&b))
+            .unwrap_or_default();
         bytes.extend_from_slice(format!("\0{rel}\0{content}").as_bytes());
     }
     let dirty = sha256_hex(&bytes)[..16].to_string();
-    let changed = if others.is_empty() { "uncommitted changes".to_string() } else { format!("uncommitted changes, {} untracked file(s)", others.len()) };
-    Tree { id: format!("commit:{head}{place}+dirty:{dirty}"), commit: None, label: format!("working tree on {} with {changed}", short(&head)), head: Some(head), dirty: Some(dirty) }
+    let changed = if others.is_empty() {
+        "uncommitted changes".to_string()
+    } else {
+        format!("uncommitted changes, {} untracked file(s)", others.len())
+    };
+    Tree {
+        id: format!("commit:{head}{place}+dirty:{dirty}"),
+        commit: None,
+        label: format!("working tree on {} with {changed}", short(&head)),
+        head: Some(head),
+        dirty: Some(dirty),
+    }
 }
 
 fn files_tree(root: &Path) -> Tree {
     let mut text = String::new();
     for rel in crate::workspace::project_files(root) {
-        let content = std::fs::read(root.join(&rel)).map(|b| sha256_hex(&b)).unwrap_or_default();
+        let content = std::fs::read(root.join(&rel))
+            .map(|b| sha256_hex(&b))
+            .unwrap_or_default();
         text.push_str(&format!("{rel}\0{content}\0"));
     }
     let id = sha256_hex(text.as_bytes())[..16].to_string();
-    Tree { id: format!("files:{id}"), commit: None, head: None, dirty: Some(id), label: "working tree (not a git commit)".into() }
+    Tree {
+        id: format!("files:{id}"),
+        commit: None,
+        head: None,
+        dirty: Some(id),
+        label: "working tree (not a git commit)".into(),
+    }
 }
 
 /// The environment part of the key, and the names of the variables that
@@ -117,7 +217,12 @@ fn files_tree(root: &Path) -> Tree {
 pub fn environment() -> (String, Vec<String>) {
     let mut names: Vec<String> = ENV_VARS.iter().map(|s| s.to_string()).collect();
     if let Ok(extra) = std::env::var("TRAMMEL_RECEIPT_ENV") {
-        names.extend(extra.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()));
+        names.extend(
+            extra
+                .split(',')
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty()),
+        );
     }
     let mut text = format!("{} {}\n", std::env::consts::OS, std::env::consts::ARCH);
     let mut set = Vec::new();
@@ -135,12 +240,29 @@ pub fn key(tree: &Tree, command: &str, env: &str) -> String {
     sha256_hex(format!("receipt-v1\0{}\0{command}\0{env}", tree.id).as_bytes())
 }
 
+/// Receipt key including `strict_skips` when enabled so strict and non-strict
+/// skip policies never collide in the receipt cache.
+pub fn key_with_options(tree: &Tree, command: &str, env: &str, strict_skips: bool) -> String {
+    if strict_skips {
+        sha256_hex(format!("receipt-v1\0{}\0{command}\0{env}\0strict_skips=1", tree.id).as_bytes())
+    } else {
+        key(tree, command, env)
+    }
+}
+
 /// The pointer Adsertio reads. The path stays `.trammel/store` when the
 /// store is moved by `TRAMMEL_DB_PATH` (Adsertio reads that variable too);
 /// a store elsewhere inside the project is named by its path.
 pub fn evidence(root: &Path, store_dir: &Path, plan: i64, step: i64) -> String {
-    let rel = store_dir.strip_prefix(root).ok().map(|p| p.to_string_lossy().replace('\\', "/")).filter(|p| !p.is_empty() && std::env::var_os("TRAMMEL_DB_PATH").is_none());
-    format!("trammel:{}/store#plan-{plan}/step-{step}", rel.unwrap_or_else(|| ".trammel".into()))
+    let rel = store_dir
+        .strip_prefix(root)
+        .ok()
+        .map(|p| p.to_string_lossy().replace('\\', "/"))
+        .filter(|p| !p.is_empty() && std::env::var_os("TRAMMEL_DB_PATH").is_none());
+    format!(
+        "trammel:{}/store#plan-{plan}/step-{step}",
+        rel.unwrap_or_else(|| ".trammel".into())
+    )
 }
 
 /// Seconds since 1970 as `2026-11-29 06:28 UTC`.
@@ -157,59 +279,157 @@ pub fn utc(secs: f64) -> String {
     let day = doy - (153 * mp + 2) / 5 + 1;
     let month = if mp < 10 { mp + 3 } else { mp - 9 };
     let year = yoe + era * 400 + i64::from(month <= 2);
-    format!("{year:04}-{month:02}-{day:02} {:02}:{:02} UTC", rest / 3600, rest % 3600 / 60)
+    format!(
+        "{year:04}-{month:02}-{day:02} {:02}:{:02} UTC",
+        rest / 3600,
+        rest % 3600 / 60
+    )
 }
 
 /// "12 s", "4 min", "3 h", "2 days".
 pub fn age(secs: f64) -> String {
     let s = secs.max(0.0);
-    if s < 90.0 { format!("{} s", s.round() as i64) }
-    else if s < 5400.0 { format!("{} min", (s / 60.0).round() as i64) }
-    else if s < 172_800.0 { format!("{} h", (s / 3600.0).round() as i64) }
-    else { format!("{} days", (s / 86_400.0).round() as i64) }
+    if s < 90.0 {
+        format!("{} s", s.round() as i64)
+    } else if s < 5400.0 {
+        format!("{} min", (s / 60.0).round() as i64)
+    } else if s < 172_800.0 {
+        format!("{} h", (s / 3600.0).round() as i64)
+    } else {
+        format!("{} days", (s / 86_400.0).round() as i64)
+    }
 }
 
 pub fn now() -> f64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0)
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs_f64())
+        .unwrap_or(0.0)
 }
 
 fn cut(text: &str, max: usize) -> String {
     let flat = text.replace('\n', " | ");
-    if flat.chars().count() <= max { flat } else { format!("{}...", flat.chars().take(max).collect::<String>()) }
+    if flat.chars().count() <= max {
+        flat
+    } else {
+        format!("{}...", flat.chars().take(max).collect::<String>())
+    }
+}
+
+/// One line a builder can paste directly into a hand-back report:
+/// `verified: <statement> | evidence: <pointer>`.
+pub fn verified_line(
+    command: &str,
+    label: &str,
+    test_counts: Option<&Value>,
+    evidence: &str,
+) -> String {
+    let what = if command.is_empty() {
+        String::from("verify_step")
+    } else {
+        format!("`{}`", cut(command, 80))
+    };
+    let detail = if let Some(tc) = test_counts {
+        let ex = canon::get(tc, "executed")
+            .and_then(canon::as_i64)
+            .unwrap_or(0);
+        let p = canon::get(tc, "passed")
+            .and_then(canon::as_i64)
+            .unwrap_or(0);
+        let f = canon::get(tc, "failed")
+            .and_then(canon::as_i64)
+            .unwrap_or(0);
+        let s = canon::get(tc, "skipped")
+            .and_then(canon::as_i64)
+            .unwrap_or(0);
+        format!(" ({ex} executed, {p} passed, {f} failed, {s} skipped)")
+    } else {
+        " (exit 0, no test counts recognised)".to_string()
+    };
+    format!("verified: {what} passed on {label}{detail} | evidence: {evidence}")
 }
 
 /// One line for a verify outcome: PASS / FAIL / CANCELLED, the command, the
 /// tree, and for a failure the first cause and the next call.
 pub fn summary(reply: &Value, command: &str, label: &str) -> String {
     let flag = |k: &str| canon::get(reply, k).and_then(canon::as_bool) == Some(true);
-    let elapsed = canon::get(reply, "elapsed_s").and_then(canon::as_f64).map(|s| format!(", {s} s")).unwrap_or_default();
-    let what = if command.is_empty() { String::from("no test command") } else { format!("`{}`", cut(command, 60)) };
-    if flag("success") { return format!("PASS {what} on {label}{elapsed}"); }
-    if flag("cancelled") { return format!("CANCELLED {what} on {label}{elapsed}"); }
+    let elapsed = canon::get(reply, "elapsed_s")
+        .and_then(canon::as_f64)
+        .map(|s| format!(", {s} s"))
+        .unwrap_or_default();
+    let what = if command.is_empty() {
+        String::from("no test command")
+    } else {
+        format!("`{}`", cut(command, 60))
+    };
+    if flag("success") {
+        if let Some(sk) = canon::get(reply, "skipped")
+            .and_then(canon::as_i64)
+            .filter(|n| *n > 0)
+        {
+            return format!("PASS {what} on {label}{elapsed} ({sk} skipped)");
+        }
+        if canon::get(reply, "test_counts_note").is_some() {
+            return format!("PASS {what} on {label}{elapsed} (no test counts recognised)");
+        }
+        return format!("PASS {what} on {label}{elapsed}");
+    }
+    if flag("cancelled") {
+        return format!("CANCELLED {what} on {label}{elapsed}");
+    }
     if flag("timed_out") {
-        let limit = canon::get(reply, "timeout_s").and_then(canon::as_i64).unwrap_or(0);
+        let limit = canon::get(reply, "timeout_s")
+            .and_then(canon::as_i64)
+            .unwrap_or(0);
         return format!("FAIL {what} on {label}: timed out after {limit} s. Call verify_step again with a larger timeout_s");
     }
     if let Some(Value::Array(tests)) = canon::get(reply, "failed_tests") {
         if let Some(first) = tests.first() {
-            let name = canon::get(first, "name").and_then(canon::as_str).unwrap_or("");
-            let excerpt = canon::get(first, "excerpt").and_then(canon::as_str).unwrap_or("");
-            let count = tests.len() as i64 + canon::get(reply, "failed_tests_more").and_then(canon::as_i64).unwrap_or(0);
-            return format!("FAIL {what} on {label}{elapsed}: {count} test(s) failed, first {name}: {}", cut(excerpt, 120));
+            let name = canon::get(first, "name")
+                .and_then(canon::as_str)
+                .unwrap_or("");
+            let excerpt = canon::get(first, "excerpt")
+                .and_then(canon::as_str)
+                .unwrap_or("");
+            let count = tests.len() as i64
+                + canon::get(reply, "failed_tests_more")
+                    .and_then(canon::as_i64)
+                    .unwrap_or(0);
+            return format!(
+                "FAIL {what} on {label}{elapsed}: {count} test(s) failed, first {name}: {}",
+                cut(excerpt, 120)
+            );
         }
     }
     if let Some(code) = canon::get(reply, "refused").and_then(canon::as_str) {
-        return format!("FAIL {what}: not run ({code}). {}", canon::get(reply, "hint").and_then(canon::as_str).unwrap_or(""));
+        return format!(
+            "FAIL {what}: not run ({code}). {}",
+            canon::get(reply, "hint")
+                .and_then(canon::as_str)
+                .unwrap_or("")
+        );
     }
-    let trace = canon::get(reply, "trace").and_then(canon::as_str).unwrap_or("");
-    let first = trace.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("the command exited with an error");
+    let trace = canon::get(reply, "trace")
+        .and_then(canon::as_str)
+        .unwrap_or("");
+    let first = trace
+        .lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty())
+        .unwrap_or("the command exited with an error");
     format!("FAIL {what} on {label}{elapsed}: {}", cut(first, 140))
 }
 
 /// The C6 job state of a verify reply.
 pub fn status_of(reply: &Value) -> &'static str {
     let flag = |k: &str| canon::get(reply, k).and_then(canon::as_bool) == Some(true);
-    if flag("success") { "completed" } else if flag("cancelled") { "cancelled" } else { "failed" }
+    if flag("success") {
+        "completed"
+    } else if flag("cancelled") {
+        "cancelled"
+    } else {
+        "failed"
+    }
 }
 
 #[cfg(test)]
@@ -229,21 +449,56 @@ mod tests {
 
     #[test]
     fn the_key_changes_with_the_tree_the_command_and_the_environment() {
-        let tree = Tree { id: "commit:abc".into(), commit: Some("abc".into()), head: Some("abc".into()), dirty: None, label: "commit abc".into() };
-        let other = Tree { id: "commit:abd".into(), ..tree.clone() };
-        assert_eq!(key(&tree, "cargo test", "e1"), key(&tree, "cargo test", "e1"));
-        assert_ne!(key(&tree, "cargo test", "e1"), key(&other, "cargo test", "e1"));
-        assert_ne!(key(&tree, "cargo test", "e1"), key(&tree, "cargo test -q", "e1"));
-        assert_ne!(key(&tree, "cargo test", "e1"), key(&tree, "cargo test", "e2"));
+        let tree = Tree {
+            id: "commit:abc".into(),
+            commit: Some("abc".into()),
+            head: Some("abc".into()),
+            dirty: None,
+            label: "commit abc".into(),
+        };
+        let other = Tree {
+            id: "commit:abd".into(),
+            ..tree.clone()
+        };
+        assert_eq!(
+            key(&tree, "cargo test", "e1"),
+            key(&tree, "cargo test", "e1")
+        );
+        assert_ne!(
+            key(&tree, "cargo test", "e1"),
+            key(&other, "cargo test", "e1")
+        );
+        assert_ne!(
+            key(&tree, "cargo test", "e1"),
+            key(&tree, "cargo test -q", "e1")
+        );
+        assert_ne!(
+            key(&tree, "cargo test", "e1"),
+            key(&tree, "cargo test", "e2")
+        );
     }
 
     #[test]
     fn the_evidence_pointer_names_the_logical_store() {
         let root = Path::new("/p");
         if std::env::var_os("TRAMMEL_DB_PATH").is_none() {
-            assert_eq!(evidence(root, &root.join(".trammel"), 3, 17), "trammel:.trammel/store#plan-3/step-17");
-            assert_eq!(evidence(root, &root.join("state/tr"), 3, 17), "trammel:state/tr/store#plan-3/step-17");
+            assert_eq!(
+                evidence(root, &root.join(".trammel"), 3, 17),
+                "trammel:.trammel/store#plan-3/step-17"
+            );
+            assert_eq!(
+                evidence(root, &root.join("state/tr"), 3, 17),
+                "trammel:state/tr/store#plan-3/step-17"
+            );
         }
-        assert_eq!(evidence(root, Path::new("/home/u/.mem-harness/projects/x/trammel"), 1, 2), "trammel:.trammel/store#plan-1/step-2");
+        assert_eq!(
+            evidence(
+                root,
+                Path::new("/home/u/.mem-harness/projects/x/trammel"),
+                1,
+                2
+            ),
+            "trammel:.trammel/store#plan-1/step-2"
+        );
     }
 }

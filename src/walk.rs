@@ -17,6 +17,7 @@ const IGNORED: &[&str] = &[
     ".ruff_cache",
     ".chisel",
     ".stele-context",
+    ".trammel",
     "dist",
     "build",
     ".next",
@@ -128,7 +129,10 @@ mod tests {
         fs::create_dir_all(dir.join("pkg")).unwrap();
         fs::write(dir.join("pkg/app.py"), "x = 1\n").unwrap();
         fs::write(dir.join(".claude/worktrees/agent-1/pkg/app.py"), "x = 1\n").unwrap();
-        assert_eq!(collect_files(&dir, &[".py"]), vec!["pkg/app.py".to_string()]);
+        assert_eq!(
+            collect_files(&dir, &[".py"]),
+            vec!["pkg/app.py".to_string()]
+        );
         let _ = fs::remove_dir_all(&dir);
     }
 }

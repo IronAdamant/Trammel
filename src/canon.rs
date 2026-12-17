@@ -253,10 +253,7 @@ mod tests {
 
     #[test]
     fn canonical_matches_python_dumps_shape() {
-        let value = obj(vec![
-            ("b", Value::Int(1)),
-            ("a", Value::string("x")),
-        ]);
+        let value = obj(vec![("b", Value::Int(1)), ("a", Value::string("x"))]);
         assert_eq!(canonical(&value), r#"{"a": "x", "b": 1}"#);
     }
 

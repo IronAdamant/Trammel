@@ -41,8 +41,16 @@ pub enum Check {
 
 /// Where the limit applies: Windows only.
 pub fn classify(longest: usize, windows: bool) -> Check {
-    if !windows { return Check::Fine; }
-    if longest > WINDOWS_MAX { Check::Over } else if longest >= WARN_AT { Check::Near } else { Check::Fine }
+    if !windows {
+        return Check::Fine;
+    }
+    if longest > WINDOWS_MAX {
+        Check::Over
+    } else if longest >= WARN_AT {
+        Check::Near
+    } else {
+        Check::Fine
+    }
 }
 
 pub fn chars(path: &Path) -> usize {
@@ -52,20 +60,35 @@ pub fn chars(path: &Path) -> usize {
 /// The longest path under `tree` (holding `files`, read from `origin`) and
 /// `target` (where cargo writes).
 pub fn estimate(tree: &Path, target: &Path, files: &[String], origin: &Path) -> PathLen {
-    let mut best = PathLen { longest: chars(tree), example: tree.display().to_string() };
+    let mut best = PathLen {
+        longest: chars(tree),
+        example: tree.display().to_string(),
+    };
     for rel in files {
         let path = tree.join(rel);
         let n = chars(&path);
-        if n > best.longest { best = PathLen { longest: n, example: path.display().to_string() }; }
+        if n > best.longest {
+            best = PathLen {
+                longest: n,
+                example: path.display().to_string(),
+            };
+        }
     }
     if let Some(name) = longest_crate(files, origin) {
         let x = |n: usize| "x".repeat(n);
-        let path: PathBuf = target.join("debug").join("incremental")
+        let path: PathBuf = target
+            .join("debug")
+            .join("incremental")
             .join(format!("{name}-{}", x(13)))
             .join(format!("s-{}-{}-{}", x(10), x(7), x(25)))
             .join(format!("{}.pre-lto.bc", x(25)));
         let n = chars(&path);
-        if n > best.longest { best = PathLen { longest: n, example: path.display().to_string() }; }
+        if n > best.longest {
+            best = PathLen {
+                longest: n,
+                example: path.display().to_string(),
+            };
+        }
     }
     best
 }
@@ -73,11 +96,18 @@ pub fn estimate(tree: &Path, target: &Path, files: &[String], origin: &Path) -> 
 /// The longest crate name cargo would build from the copy, or None when it
 /// has no Cargo.toml.
 fn longest_crate(files: &[String], origin: &Path) -> Option<String> {
-    let manifests: Vec<&String> = files.iter().filter(|f| f.as_str() == "Cargo.toml" || f.ends_with("/Cargo.toml")).collect();
-    if manifests.is_empty() { return None; }
+    let manifests: Vec<&String> = files
+        .iter()
+        .filter(|f| f.as_str() == "Cargo.toml" || f.ends_with("/Cargo.toml"))
+        .collect();
+    if manifests.is_empty() {
+        return None;
+    }
     let mut names: Vec<String> = Vec::new();
     for manifest in &manifests {
-        if let Ok(text) = fs::read_to_string(origin.join(manifest.as_str())) { names.extend(target_names(&text)); }
+        if let Ok(text) = fs::read_to_string(origin.join(manifest.as_str())) {
+            names.extend(target_names(&text));
+        }
         let dir = manifest.strip_suffix("Cargo.toml").unwrap_or("");
         for sub in ["tests/", "examples/", "benches/", "src/bin/"] {
             let prefix = format!("{dir}{sub}");
@@ -86,13 +116,19 @@ fn longest_crate(files: &[String], origin: &Path) -> Option<String> {
                 let stem = match file.split_once('/') {
                     Some((folder, "main.rs")) => folder,
                     Some(_) => continue,
-                    None => match file.strip_suffix(".rs") { Some(stem) => stem, None => continue },
+                    None => match file.strip_suffix(".rs") {
+                        Some(stem) => stem,
+                        None => continue,
+                    },
                 };
                 names.push(stem.to_string());
             }
         }
     }
-    names.into_iter().map(|n| n.replace('-', "_")).max_by_key(|n| n.encode_utf16().count())
+    names
+        .into_iter()
+        .map(|n| n.replace('-', "_"))
+        .max_by_key(|n| n.encode_utf16().count())
 }
 
 /// `name = "..."` in `[package]`, `[lib]`, `[[bin]]`, `[[test]]`,
@@ -102,15 +138,29 @@ fn target_names(manifest: &str) -> Vec<String> {
     let mut section = String::new();
     for line in manifest.lines().map(str::trim) {
         if line.starts_with('[') {
-            section = line.trim_matches(|c| c == '[' || c == ']').trim().to_string();
+            section = line
+                .trim_matches(|c| c == '[' || c == ']')
+                .trim()
+                .to_string();
             continue;
         }
-        if !matches!(section.as_str(), "package" | "lib" | "bin" | "test" | "example" | "bench") { continue; }
-        let Some((key, value)) = line.split_once('=') else { continue };
-        if key.trim() != "name" { continue; }
+        if !matches!(
+            section.as_str(),
+            "package" | "lib" | "bin" | "test" | "example" | "bench"
+        ) {
+            continue;
+        }
+        let Some((key, value)) = line.split_once('=') else {
+            continue;
+        };
+        if key.trim() != "name" {
+            continue;
+        }
         let value = value.trim();
         if let Some(name) = value.strip_prefix('"').and_then(|v| v.split('"').next()) {
-            if !name.is_empty() { out.push(name.to_string()); }
+            if !name.is_empty() {
+                out.push(name.to_string());
+            }
         }
     }
     out
@@ -134,21 +184,56 @@ mod tests {
         let origin = std::env::temp_dir().join(format!("trammel-pathlen-{}", std::process::id()));
         let _ = fs::remove_dir_all(&origin);
         fs::create_dir_all(origin.join("crates/engine")).unwrap();
-        fs::write(origin.join("Cargo.toml"), "[workspace]\nmembers = [\"crates/engine\"]\n").unwrap();
+        fs::write(
+            origin.join("Cargo.toml"),
+            "[workspace]\nmembers = [\"crates/engine\"]\n",
+        )
+        .unwrap();
         fs::write(origin.join("crates/engine/Cargo.toml"), "[package]\nname = \"engine-core\"\nversion = \"0.1.0\"\n\n[dependencies]\nname = \"not-a-target\"\n").unwrap();
-        let files: Vec<String> = ["Cargo.toml", "crates/engine/Cargo.toml", "crates/engine/src/lib.rs", "crates/engine/tests/a_rather_long_guard_test.rs", "crates/engine/tests/multi/main.rs"]
-            .iter().map(|s| s.to_string()).collect();
-        assert_eq!(longest_crate(&files, &origin).as_deref(), Some("a_rather_long_guard_test"));
+        let files: Vec<String> = [
+            "Cargo.toml",
+            "crates/engine/Cargo.toml",
+            "crates/engine/src/lib.rs",
+            "crates/engine/tests/a_rather_long_guard_test.rs",
+            "crates/engine/tests/multi/main.rs",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        assert_eq!(
+            longest_crate(&files, &origin).as_deref(),
+            Some("a_rather_long_guard_test")
+        );
         let tree = Path::new("/c/t");
         let target = Path::new("/c/b");
         let got = estimate(tree, target, &files, &origin);
         // target + debug/incremental/<crate>-13/s-10-7-25/25.pre-lto.bc
-        let want = chars(target) + "/debug/incremental/".len() + "a_rather_long_guard_test".len() + 14 + 3 + 10 + 1 + 7 + 1 + 25 + 1 + 25 + ".pre-lto.bc".len();
+        let want = chars(target)
+            + "/debug/incremental/".len()
+            + "a_rather_long_guard_test".len()
+            + 14
+            + 3
+            + 10
+            + 1
+            + 7
+            + 1
+            + 25
+            + 1
+            + 25
+            + ".pre-lto.bc".len();
         assert_eq!(got.longest, want, "{}", got.example);
-        assert!(got.example.contains("a_rather_long_guard_test-xxxxxxxxxxxxx"), "{}", got.example);
+        assert!(
+            got.example
+                .contains("a_rather_long_guard_test-xxxxxxxxxxxxx"),
+            "{}",
+            got.example
+        );
         // Outside cargo only the copied files count.
         let plain: Vec<String> = vec!["docs/a/very/deep/file.md".into()];
-        assert_eq!(estimate(tree, target, &plain, &origin).longest, chars(&tree.join("docs/a/very/deep/file.md")));
+        assert_eq!(
+            estimate(tree, target, &plain, &origin).longest,
+            chars(&tree.join("docs/a/very/deep/file.md"))
+        );
         let _ = fs::remove_dir_all(&origin);
     }
 }

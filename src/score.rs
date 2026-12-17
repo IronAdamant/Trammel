@@ -116,7 +116,9 @@ pub fn relevance_components(
             // A shared prefix of four letters or more (prop / props /
             // property). A substring anywhere ("per" in "upper") is noise.
             if kw_lc.len() >= 4
-                && candidates.iter().any(|cw| cw.len() >= 4 && (cw.starts_with(&kw_lc) || kw_lc.starts_with(cw.as_str())))
+                && candidates.iter().any(|cw| {
+                    cw.len() >= 4 && (cw.starts_with(&kw_lc) || kw_lc.starts_with(cw.as_str()))
+                })
             {
                 partial += 0.5;
             }
@@ -133,7 +135,14 @@ pub fn relevance_components(
     let composite = if anchors.is_empty() {
         ALPHA * keyword_score + (1.0 - ALPHA) * graph_boost
     } else {
-        let near = if anchors.iter().any(|a| filepath.starts_with(&format!("{a}/"))) { 1.0 } else { 0.0 };
+        let near = if anchors
+            .iter()
+            .any(|a| filepath.starts_with(&format!("{a}/")))
+        {
+            1.0
+        } else {
+            0.0
+        };
         0.6 * keyword_score + 0.1 * graph_boost + 0.3 * near
     };
     (keyword_score, graph_boost, composite)
@@ -188,7 +197,12 @@ fn glob_match(text: &str, pattern: &str) -> bool {
 }
 
 fn step_description(filepath: &str, symbols: &[String], keywords: &BTreeSet<String>) -> String {
-    let mut summary = symbols.iter().take(5).cloned().collect::<Vec<_>>().join(", ");
+    let mut summary = symbols
+        .iter()
+        .take(5)
+        .cloned()
+        .collect::<Vec<_>>()
+        .join(", ");
     if symbols.len() > 5 {
         summary.push_str(&format!(" (+{} more)", symbols.len() - 5));
     }
@@ -240,7 +254,9 @@ pub fn generate_steps(
         let role = roles.get(filepath).copied();
         // A file the goal names gets a step even when it defines nothing
         // (or does not exist yet).
-        let named = role.map(|r| r.starts_with("named") || r == "create").unwrap_or(false);
+        let named = role
+            .map(|r| r.starts_with("named") || r == "create")
+            .unwrap_or(false);
         let names = match symbols.get(filepath) {
             Some(names) if !names.is_empty() => names,
             _ if named => &empty,
@@ -249,7 +265,9 @@ pub fn generate_steps(
         let comps = if keywords.is_empty() {
             None
         } else {
-            Some(relevance_components(filepath, names, keywords, &indeg, max_in, anchors))
+            Some(relevance_components(
+                filepath, names, keywords, &indeg, max_in, anchors,
+            ))
         };
         let step_idx = steps.len() as i64;
         file_to_step.insert(filepath.clone(), step_idx);
@@ -267,30 +285,48 @@ pub fn generate_steps(
                 Value::Array(names.iter().cloned().map(Value::String).collect()),
             ),
             ("symbol_count", Value::Int(names.len() as i64)),
-            ("description", Value::string(step_description(filepath, names, keywords))),
+            (
+                "description",
+                Value::string(step_description(filepath, names, keywords)),
+            ),
             (
                 "rationale",
                 Value::string(step_rationale(&dep_files, names, comps.map(|c| c.2))),
             ),
             ("depends_on", Value::Array(depends_on)),
         ]);
-        if let Some(role) = role { crate::canon::insert(&mut step, "role", Value::string(role)); }
+        if let Some(role) = role {
+            crate::canon::insert(&mut step, "role", Value::string(role));
+        }
         if let Some((kw, gr, comp)) = comps {
-            crate::canon::insert(&mut step, "relevance_keyword", Value::Float(py_round(kw, 3)));
+            crate::canon::insert(
+                &mut step,
+                "relevance_keyword",
+                Value::Float(py_round(kw, 3)),
+            );
             crate::canon::insert(&mut step, "relevance_graph", Value::Float(py_round(gr, 3)));
             crate::canon::insert(&mut step, "relevance", Value::Float(py_round(comp, 3)));
         }
         steps.push(step);
     }
     if !keywords.is_empty() {
-        let rels: Vec<f64> = steps.iter().filter_map(|s| crate::canon::as_f64(crate::canon::get(s, "relevance")?)).collect();
+        let rels: Vec<f64> = steps
+            .iter()
+            .filter_map(|s| crate::canon::as_f64(crate::canon::get(s, "relevance")?))
+            .collect();
         if rels.len() >= 2 {
             let lo = rels.iter().cloned().fold(f64::INFINITY, f64::min);
             let hi = rels.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
             if hi > lo {
                 for step in &mut steps {
-                    if let Some(r) = crate::canon::get(step, "relevance").and_then(crate::canon::as_f64) {
-                        crate::canon::insert(step, "relevance", Value::Float(py_round((r - lo) / (hi - lo), 3)));
+                    if let Some(r) =
+                        crate::canon::get(step, "relevance").and_then(crate::canon::as_f64)
+                    {
+                        crate::canon::insert(
+                            step,
+                            "relevance",
+                            Value::Float(py_round((r - lo) / (hi - lo), 3)),
+                        );
                     }
                 }
             }
@@ -307,8 +343,14 @@ pub fn generate_steps(
             ("file", Value::string("__project__")),
             ("symbols", Value::Array(vec![Value::string("root")])),
             ("symbol_count", Value::Int(1)),
-            ("description", Value::string(goal.chars().take(100).collect::<String>())),
-            ("rationale", Value::string("No symbols found; treating as whole-project task")),
+            (
+                "description",
+                Value::string(goal.chars().take(100).collect::<String>()),
+            ),
+            (
+                "rationale",
+                Value::string("No symbols found; treating as whole-project task"),
+            ),
             ("depends_on", Value::Array(vec![])),
         ]));
     }
@@ -318,7 +360,11 @@ pub fn generate_steps(
 /// Set a step's relevance and its tier together.
 pub fn set_relevance(step: &mut Value, relevance: f64) {
     crate::canon::insert(step, "relevance", Value::Float(py_round(relevance, 3)));
-    crate::canon::insert(step, "relevance_tier", Value::string(relevance_tier(relevance)));
+    crate::canon::insert(
+        step,
+        "relevance_tier",
+        Value::string(relevance_tier(relevance)),
+    );
 }
 
 /// A test file by path: under a `tests`, `test`, `__tests__` or `spec`
@@ -329,10 +375,21 @@ pub fn is_test_file(path: &str) -> bool {
     let norm = path.replace('\\', "/");
     let mut parts: Vec<&str> = norm.split('/').collect();
     let name = parts.pop().unwrap_or("");
-    if parts.iter().any(|d| matches!(*d, "tests" | "test" | "__tests__" | "spec" | "specs")) { return true; }
+    if parts
+        .iter()
+        .any(|d| matches!(*d, "tests" | "test" | "__tests__" | "spec" | "specs"))
+    {
+        return true;
+    }
     let stem = name.split('.').next().unwrap_or(name);
     let dotted = name.contains(".test.") || name.contains(".spec.");
-    dotted || stem.starts_with("test_") || stem.ends_with("_test") || stem.ends_with("_tests") || stem.ends_with("_spec") || stem == "tests" || name == "conftest.py"
+    dotted
+        || stem.starts_with("test_")
+        || stem.ends_with("_test")
+        || stem.ends_with("_tests")
+        || stem.ends_with("_spec")
+        || stem == "tests"
+        || name == "conftest.py"
 }
 
 /// The source file stem a test file is about: `test_models.py` and
@@ -341,7 +398,10 @@ pub fn tested_stem(path: &str) -> String {
     let name = path.rsplit('/').next().unwrap_or(path);
     let stem = name.split('.').next().unwrap_or(name);
     let stem = stem.strip_prefix("test_").unwrap_or(stem);
-    let stem = ["_tests", "_test", "_spec"].iter().find_map(|s| stem.strip_suffix(s)).unwrap_or(stem);
+    let stem = ["_tests", "_test", "_spec"]
+        .iter()
+        .find_map(|s| stem.strip_suffix(s))
+        .unwrap_or(stem);
     stem.to_string()
 }
 
@@ -351,10 +411,25 @@ mod test_file_tests {
 
     #[test]
     fn test_files_are_told_apart_from_code() {
-        for path in ["tests/test_file_1.py", "crates/app/tests/game.rs", "src/models_test.go", "web/app.test.ts", "web/app.spec.js", "src/ui/engine_tests.rs", "pkg/conftest.py", "src/tests.rs"] {
+        for path in [
+            "tests/test_file_1.py",
+            "crates/app/tests/game.rs",
+            "src/models_test.go",
+            "web/app.test.ts",
+            "web/app.spec.js",
+            "src/ui/engine_tests.rs",
+            "pkg/conftest.py",
+            "src/tests.rs",
+        ] {
             assert!(is_test_file(path), "{path}");
         }
-        for path in ["src/models.py", "crates/app/src/sight.rs", "src/latest.rs", "src/contest.py", "src/testing_tools.rs"] {
+        for path in [
+            "src/models.py",
+            "crates/app/src/sight.rs",
+            "src/latest.rs",
+            "src/contest.py",
+            "src/testing_tools.rs",
+        ] {
             assert!(!is_test_file(path), "{path}");
         }
         assert_eq!(tested_stem("tests/test_models.py"), "models");

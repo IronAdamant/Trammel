@@ -30,7 +30,9 @@ pub fn parse_with_symbols(extension: &str, source: &str) -> (Tree, Vec<SymbolHit
         "json" => (json::parse(source), Vec::new()),
         "go" => code::parse(source, code::Style::C, hits("go", source)),
         "rs" => code::parse(source, code::Style::C, hits("rust", source)),
-        "c" | "h" | "cpp" | "cc" | "cxx" | "hpp" | "hxx" => code::parse(source, code::Style::C, hits("cpp", source)),
+        "c" | "h" | "cpp" | "cc" | "cxx" | "hpp" | "hxx" => {
+            code::parse(source, code::Style::C, hits("cpp", source))
+        }
         "java" | "kt" | "kts" => code::parse(source, code::Style::C, hits("java", source)),
         "cs" => code::parse(source, code::Style::C, hits("csharp", source)),
         "rb" => code::parse(source, code::Style::Hash, hits("ruby", source)),
@@ -38,7 +40,9 @@ pub fn parse_with_symbols(extension: &str, source: &str) -> (Tree, Vec<SymbolHit
         "swift" => code::parse(source, code::Style::C, hits("swift", source)),
         "dart" => code::parse(source, code::Style::C, hits("dart", source)),
         "zig" => code::parse(source, code::Style::C, hits("zig", source)),
-        "ts" | "tsx" | "mts" | "js" | "jsx" | "mjs" => code::parse(source, code::Style::C, hits("typescript", source)),
+        "ts" | "tsx" | "mts" | "js" | "jsx" | "mjs" => {
+            code::parse(source, code::Style::C, hits("typescript", source))
+        }
         _ => (opaque(source), Vec::new()),
     }
 }

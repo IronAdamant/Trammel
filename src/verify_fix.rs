@@ -1,15 +1,24 @@
-//! Two-phase causal fix verification (`verify_fix`, `IDEA-09`, `PA-06` `#45`).
+//! Two-phase causal fix verification (`verify_fix`).
 //!
-//! First principles: a regression test only proves a fix caused the green build
-//! if the exact same test fails on the unfixed base commit (`PRE_FIX_RED`) and
-//! passes on the patched tree (`POST_FIX_GREEN`). A test that is already green
-//! on clean `base_ref` is tautological and fails closed as `NON_CAUSAL_TEST_FAIL`.
+//! First principles:
+//! - A regression test only proves a fix caused the green build if the exact
+//!   same test fails on the unfixed base commit (`PRE_FIX_RED`) and passes on
+//!   the patched tree (`POST_FIX_GREEN`).
+//! - A test that is already green on the clean base proves nothing and fails as
+//!   `NON_CAUSAL_TEST_FAIL`.
+//! - A build error, missing dependency, or non-zero exit with no failing test on
+//!   the base is never proof of `PRE_FIX_RED`; it reports "the base could not
+//!   be built" (`BASE_BUILD_FAILED`).
 
 use crate::canon;
 use crate::harness::{self, Refusal, VerifyRequest};
 use crate::json::Value;
 use crate::ledger::{self, LedgerEntry, LedgerStatus};
-use std::path::{Path, PathBuf};
+use crate::verify_fix_checks::{
+    all_loader_or_import_errors, build_phase1_edits, detect_base_build_error, first_cmd_evidence,
+    ledger_has_status, merge_edits, phase_summary,
+};
+use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -24,12 +33,13 @@ pub struct VerifyFixRequest {
     pub test_files: Vec<String>,
     pub timeout: Duration,
     pub full_output: bool,
+    pub strict_skips: bool,
     pub cancel: Option<Arc<AtomicBool>>,
 }
 
 /// Run Phase 1 (`PRE_FIX_RED` on clean `base_ref` + regression test) then
 /// Phase 2 (`POST_FIX_GREEN` on patched tree), returning one causal verdict
-/// with a Contract 1 `tool_ledger`.
+/// with a `tool_ledger`.
 pub fn run(req: &VerifyFixRequest) -> Result<Value, Refusal> {
     if req.test_cmd.is_empty() {
         return Err(Refusal {
@@ -54,6 +64,7 @@ pub fn run(req: &VerifyFixRequest) -> Result<Value, Refusal> {
         edits: phase1_edits,
         git_ref: Some(req.base_ref.clone()),
         full_output: req.full_output,
+        strict_skips: false,
         cancel: req.cancel.clone(),
         ..VerifyRequest::new(req.root.clone(), req.test_cmd.clone(), req.timeout)
     };
@@ -61,22 +72,73 @@ pub fn run(req: &VerifyFixRequest) -> Result<Value, Refusal> {
     let cmd_label = req.test_cmd.join(" ");
     let short_base = base_commit[..base_commit.len().min(12)].to_string();
 
-    let p1_ok = canon::get(&phase1, "success").and_then(canon::as_bool) == Some(true);
-    let p1_timed_out = canon::get(&phase1, "timed_out").and_then(canon::as_bool) == Some(true);
-    let p1_cancelled = canon::get(&phase1, "cancelled").and_then(canon::as_bool) == Some(true);
+    let flag = |v: &Value, k: &str| canon::get(v, k).and_then(canon::as_bool) == Some(true);
+    let p1_ok = flag(&phase1, "success");
+    let p1_timed_out = flag(&phase1, "timed_out");
+    let p1_cancelled = flag(&phase1, "cancelled");
     let p1_preflight_bad = canon::get(&phase1, "preflight")
         .and_then(|p| canon::get(p, "ok"))
         .and_then(canon::as_bool)
         == Some(false);
     let p1_not_installed = ledger_has_status(&phase1, "NOT_INSTALLED");
     let p1_unsupported = ledger_has_status(&phase1, "UNSUPPORTED_ENV");
-    let p1_zero_executed = canon::get(&phase1, "test_counts")
+    let p1_executed = canon::get(&phase1, "test_counts")
         .and_then(|c| canon::get(c, "executed"))
+        .and_then(canon::as_i64);
+    let p1_failed_count = canon::get(&phase1, "test_counts")
+        .and_then(|c| canon::get(c, "failed"))
         .and_then(canon::as_i64)
-        == Some(0);
+        .unwrap_or(0);
+    let p1_failed_tests = canon::get(&phase1, "failed_tests")
+        .and_then(canon::as_array)
+        .unwrap_or(&[]);
+    let p1_combined = format!(
+        "{}\n{}",
+        canon::get(&phase1, "output")
+            .and_then(canon::as_str)
+            .unwrap_or(""),
+        canon::get(&phase1, "trace")
+            .and_then(canon::as_str)
+            .unwrap_or("")
+    );
+    let p1_build_err = detect_base_build_error(&p1_combined);
 
-    // Reject tautological green-on-base or zero-test base runs fail-closed.
-    if p1_ok || p1_zero_executed {
+    if p1_not_installed || p1_unsupported || p1_timed_out || p1_cancelled || p1_preflight_bad {
+        let st = if p1_not_installed {
+            LedgerStatus::NotInstalled
+        } else if p1_unsupported {
+            LedgerStatus::UnsupportedEnv
+        } else if p1_cancelled {
+            LedgerStatus::NotRun
+        } else {
+            LedgerStatus::Fail
+        };
+        let detail = canon::get(&phase1, "trace")
+            .and_then(canon::as_str)
+            .unwrap_or("pre-fix base phase could not establish a valid test failure");
+        let ledger_entries = vec![
+            LedgerEntry::new(format!("{cmd_label} [pre_fix_base]"), st, detail),
+            LedgerEntry::new(
+                format!("{cmd_label} [post_fix]"),
+                LedgerStatus::NotRun,
+                "skipped because pre-fix base run did not execute cleanly",
+            ),
+        ];
+        return Ok(early_fail(
+            req,
+            &base_commit,
+            &started,
+            &phase1,
+            if p1_cancelled { "cancelled" } else { "failed" },
+            None,
+            "PRE_FIX_INVALID",
+            detail,
+            &format!("FAIL verify_fix pre-fix phase invalid on {short_base}: {detail}"),
+            ledger_entries,
+        ));
+    }
+
+    if p1_ok || (p1_executed == Some(0) && p1_build_err.is_none()) {
         let reason = if p1_ok {
             format!("NON_CAUSAL_TEST_FAIL: test passed on clean base {short_base} before fix; test does not prove causality")
         } else {
@@ -94,124 +156,70 @@ pub fn run(req: &VerifyFixRequest) -> Result<Value, Refusal> {
                 "skipped after NON_CAUSAL_TEST_FAIL on clean base",
             ),
         ];
-        return Ok(canon::obj(vec![
-            ("success", Value::Bool(false)),
-            ("score", Value::Float(0.0)),
-            ("status", Value::string("failed")),
-            ("code", Value::string("NON_CAUSAL_TEST_FAIL")),
-            ("verify_fix", Value::Bool(true)),
-            ("verify_fix_status", Value::string("NON_CAUSAL_TEST_FAIL")),
-            ("base_ref", Value::string(req.base_ref.clone())),
-            ("base_commit", Value::string(base_commit)),
-            ("source", Value::string("verify_fix")),
-            (
-                "elapsed_s",
-                Value::Float(canon::py_round(started.elapsed().as_secs_f64(), 1)),
-            ),
-            ("trace", Value::string(reason.clone())),
-            ("summary", Value::string(format!("FAIL {reason}"))),
-            (
-                "copy",
-                canon::get(&phase1, "copy")
-                    .cloned()
-                    .unwrap_or(Value::Object(vec![])),
-            ),
-            (
-                "left_behind",
-                canon::get(&phase1, "left_behind")
-                    .cloned()
-                    .unwrap_or(Value::Object(vec![])),
-            ),
-            (
-                "pre_fix_phase",
-                phase_summary("PRE_FIX_GREEN_UNEXPECTED", &phase1),
-            ),
-            (
-                "post_fix_phase",
-                canon::obj(vec![("status", Value::string("NOT_RUN"))]),
-            ),
-            ("tool_ledger", ledger::to_value(&ledger_entries)),
-        ]));
+        return Ok(early_fail(
+            req,
+            &base_commit,
+            &started,
+            &phase1,
+            "failed",
+            Some("NON_CAUSAL_TEST_FAIL"),
+            "NON_CAUSAL_TEST_FAIL",
+            &reason,
+            &format!("FAIL {reason}"),
+            ledger_entries,
+        ));
     }
 
-    // Cannot claim PRE_FIX_RED if the runner itself failed to start, timed out, or failed syntax preflight.
-    if p1_not_installed || p1_unsupported || p1_timed_out || p1_cancelled || p1_preflight_bad {
-        let status = if p1_not_installed {
-            LedgerStatus::NotInstalled
-        } else if p1_unsupported {
-            LedgerStatus::UnsupportedEnv
-        } else if p1_cancelled {
-            LedgerStatus::NotRun
-        } else {
-            LedgerStatus::Fail
+    let build_only = p1_build_err.is_some()
+        && (p1_failed_tests.is_empty() || all_loader_or_import_errors(p1_failed_tests));
+    let no_failing_test = p1_failed_count == 0 && p1_failed_tests.is_empty();
+    if build_only || no_failing_test {
+        let detail = match p1_build_err {
+            Some(why) => format!(
+                "the base could not be built on {short_base} ({why}); red before the fix requires a failing test"
+            ),
+            None => format!(
+                "the base could not be built on {short_base} (no failing test was recognised); red before the fix requires a failing test"
+            ),
         };
-        let detail = canon::get(&phase1, "trace")
-            .and_then(canon::as_str)
-            .unwrap_or("pre-fix base phase could not establish a valid test failure");
         let ledger_entries = vec![
-            LedgerEntry::new(format!("{cmd_label} [pre_fix_base]"), status, detail),
+            LedgerEntry::new(
+                format!("{cmd_label} [pre_fix_base]"),
+                LedgerStatus::Fail,
+                &detail,
+            ),
             LedgerEntry::new(
                 format!("{cmd_label} [post_fix]"),
                 LedgerStatus::NotRun,
-                "skipped because pre-fix base run did not execute cleanly",
+                "skipped because the base could not be built",
             ),
         ];
-        return Ok(canon::obj(vec![
-            ("success", Value::Bool(false)),
-            ("score", Value::Float(0.0)),
-            (
-                "status",
-                Value::string(if p1_cancelled { "cancelled" } else { "failed" }),
-            ),
-            ("verify_fix", Value::Bool(true)),
-            ("verify_fix_status", Value::string("PRE_FIX_INVALID")),
-            ("base_ref", Value::string(req.base_ref.clone())),
-            ("base_commit", Value::string(base_commit)),
-            ("source", Value::string("verify_fix")),
-            (
-                "elapsed_s",
-                Value::Float(canon::py_round(started.elapsed().as_secs_f64(), 1)),
-            ),
-            ("trace", Value::string(detail)),
-            (
-                "summary",
-                Value::string(format!(
-                    "FAIL verify_fix pre-fix phase invalid on {short_base}: {detail}"
-                )),
-            ),
-            (
-                "copy",
-                canon::get(&phase1, "copy")
-                    .cloned()
-                    .unwrap_or(Value::Object(vec![])),
-            ),
-            (
-                "left_behind",
-                canon::get(&phase1, "left_behind")
-                    .cloned()
-                    .unwrap_or(Value::Object(vec![])),
-            ),
-            ("pre_fix_phase", phase_summary("PRE_FIX_INVALID", &phase1)),
-            (
-                "post_fix_phase",
-                canon::obj(vec![("status", Value::string("NOT_RUN"))]),
-            ),
-            ("tool_ledger", ledger::to_value(&ledger_entries)),
-        ]));
+        return Ok(early_fail(
+            req,
+            &base_commit,
+            &started,
+            &phase1,
+            "failed",
+            Some("BASE_BUILD_FAILED"),
+            "BASE_BUILD_FAILED",
+            &detail,
+            &format!("FAIL verify_fix: {detail}"),
+            ledger_entries,
+        ));
     }
 
-    // Phase 1 proved PRE_FIX_RED; now verify Phase 2 (POST_FIX_GREEN) on the patched tree.
     let phase2_req = VerifyRequest {
         edits: phase2_edits,
         git_ref: None,
         full_output: req.full_output,
+        strict_skips: req.strict_skips,
         cancel: req.cancel.clone(),
         ..VerifyRequest::new(req.root.clone(), req.test_cmd.clone(), req.timeout)
     };
     let phase2 = harness::verify(&phase2_req);
-    let p2_ok = canon::get(&phase2, "success").and_then(canon::as_bool) == Some(true);
-    let p2_cancelled = canon::get(&phase2, "cancelled").and_then(canon::as_bool) == Some(true);
-    let p2_timed_out = canon::get(&phase2, "timed_out").and_then(canon::as_bool) == Some(true);
+    let p2_ok = flag(&phase2, "success");
+    let p2_cancelled = flag(&phase2, "cancelled");
+    let p2_timed_out = flag(&phase2, "timed_out");
     let p2_state = if p2_ok {
         "POST_FIX_GREEN"
     } else {
@@ -224,14 +232,12 @@ pub fn run(req: &VerifyFixRequest) -> Result<Value, Refusal> {
     };
     let elapsed_s = canon::py_round(started.elapsed().as_secs_f64(), 1);
 
-    let p1_ev = format!(
-        "PRE_FIX_RED confirmed on clean base {short_base} ({})",
-        canon::get(&phase1, "test_counts")
-            .and_then(|c| canon::get(c, "failed"))
-            .and_then(canon::as_i64)
-            .map(|f| format!("{f} failed"))
-            .unwrap_or_else(|| "exited non-zero".into())
-    );
+    let failed_n = if p1_failed_count > 0 {
+        p1_failed_count
+    } else {
+        p1_failed_tests.len() as i64
+    };
+    let p1_ev = format!("PRE_FIX_RED confirmed on clean base {short_base} ({failed_n} failed)");
     let p2_status = if p2_ok {
         LedgerStatus::Pass
     } else if ledger_has_status(&phase2, "NOT_INSTALLED") {
@@ -315,9 +321,13 @@ pub fn run(req: &VerifyFixRequest) -> Result<Value, Refusal> {
     ]);
     for key in [
         "test_counts",
+        "test_counts_note",
+        "skipped",
+        "skipped_tests",
+        "skipped_more",
         "failed_tests",
         "failed_tests_more",
-        "denominator_failure",
+        "test_count_error",
         "worktree_warning",
     ] {
         if let Some(val) = canon::get(&phase2, key) {
@@ -339,92 +349,60 @@ pub fn run(req: &VerifyFixRequest) -> Result<Value, Refusal> {
     Ok(out)
 }
 
-fn build_phase1_edits(
-    root: &Path,
-    test_files: &[String],
-    test_edits: &[(String, String)],
-) -> Result<Vec<(String, String)>, Refusal> {
-    let mut edits = Vec::new();
-    for raw in test_files {
-        let clean = crate::walk::norm_slash(raw);
-        let escapes = Path::new(raw).is_absolute()
-            || raw.replace('\\', "/").split('/').any(|p| p == "..")
-            || clean.is_empty();
-        if escapes {
-            return Err(Refusal {
-                code: "bad_test_file",
-                message: format!("test_files entry {raw:?} must stay relative inside project_root"),
-                hint: "Pass project-relative paths in test_files".into(),
-            });
-        }
-        let text = std::fs::read_to_string(root.join(&clean)).map_err(|e| Refusal {
-            code: "bad_test_file",
-            message: format!("could not read test file {clean}: {e}"),
-            hint: "Ensure every path in test_files exists in the working tree or pass test_edits"
-                .into(),
-        })?;
-        edits.push((clean, text));
-    }
-    Ok(merge_edits(&edits, test_edits))
-}
-
-fn merge_edits(first: &[(String, String)], second: &[(String, String)]) -> Vec<(String, String)> {
-    let mut out: Vec<(String, String)> = first.to_vec();
-    for (path, content) in second {
-        let clean = crate::walk::norm_slash(path);
-        if let Some(existing) = out
-            .iter_mut()
-            .find(|(p, _)| crate::walk::norm_slash(p) == clean)
-        {
-            existing.1 = content.clone();
-        } else {
-            out.push((path.clone(), content.clone()));
-        }
-    }
-    out
-}
-
-fn phase_summary(status: &str, reply: &Value) -> Value {
+#[allow(clippy::too_many_arguments)]
+fn early_fail(
+    req: &VerifyFixRequest,
+    base_commit: &str,
+    started: &Instant,
+    phase1: &Value,
+    status: &str,
+    code: Option<&str>,
+    vf_status: &str,
+    trace: &str,
+    summary: &str,
+    ledger_entries: Vec<LedgerEntry>,
+) -> Value {
+    let p1_label = if vf_status == "NON_CAUSAL_TEST_FAIL" {
+        "PRE_FIX_GREEN_UNEXPECTED"
+    } else {
+        vf_status
+    };
     let mut out = canon::obj(vec![
+        ("success", Value::Bool(false)),
+        ("score", Value::Float(0.0)),
         ("status", Value::string(status)),
+        ("verify_fix", Value::Bool(true)),
+        ("verify_fix_status", Value::string(vf_status)),
+        ("base_ref", Value::string(req.base_ref.clone())),
+        ("base_commit", Value::string(base_commit)),
+        ("source", Value::string("verify_fix")),
         (
-            "success",
-            canon::get(reply, "success")
-                .cloned()
-                .unwrap_or(Value::Bool(false)),
+            "elapsed_s",
+            Value::Float(canon::py_round(started.elapsed().as_secs_f64(), 1)),
         ),
+        ("trace", Value::string(trace)),
+        ("summary", Value::string(summary)),
+        (
+            "copy",
+            canon::get(phase1, "copy")
+                .cloned()
+                .unwrap_or(Value::Object(vec![])),
+        ),
+        (
+            "left_behind",
+            canon::get(phase1, "left_behind")
+                .cloned()
+                .unwrap_or(Value::Object(vec![])),
+        ),
+        ("pre_fix_phase", phase_summary(p1_label, phase1)),
+        (
+            "post_fix_phase",
+            canon::obj(vec![("status", Value::string("NOT_RUN"))]),
+        ),
+        ("tool_ledger", ledger::to_value(&ledger_entries)),
     ]);
-    for key in [
-        "commit",
-        "ref",
-        "source",
-        "elapsed_s",
-        "test_counts",
-        "failed_tests",
-        "denominator_failure",
-    ] {
-        if let Some(val) = canon::get(reply, key) {
-            canon::insert(&mut out, key, val.clone());
-        }
+    if let Some(c) = code {
+        canon::insert(&mut out, "code", Value::string(c));
     }
     out
-}
-
-fn ledger_has_status(reply: &Value, status: &str) -> bool {
-    canon::get(reply, "tool_ledger")
-        .and_then(canon::as_array)
-        .map(|rows| {
-            rows.iter()
-                .any(|r| canon::get(r, "status").and_then(canon::as_str) == Some(status))
-        })
-        .unwrap_or(false)
-}
-
-fn first_cmd_evidence(reply: &Value) -> Option<String> {
-    let rows = canon::get(reply, "tool_ledger").and_then(canon::as_array)?;
-    rows.iter().rev().find_map(|r| {
-        canon::get(r, "evidence")
-            .and_then(canon::as_str)
-            .map(String::from)
-    })
 }

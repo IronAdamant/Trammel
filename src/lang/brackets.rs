@@ -5,7 +5,19 @@
 //! unknown extensions are not checked: a false alarm blocks a correct edit.
 
 #[derive(Clone, Copy, PartialEq)]
-enum Lang { Python, Rust, Js, Go, C, Cpp, Jvm, CSharp, Swift, Dart, Zig }
+enum Lang {
+    Python,
+    Rust,
+    Js,
+    Go,
+    C,
+    Cpp,
+    Jvm,
+    CSharp,
+    Swift,
+    Dart,
+    Zig,
+}
 
 fn lang_of(ext: &str) -> Option<Lang> {
     Some(match ext {
@@ -29,8 +41,13 @@ const MAX_ISSUES: usize = 5;
 /// Problems such as `line 12: unbalanced '}'`, at most five. Empty when the
 /// brackets balance or the language is not checked.
 pub fn bracket_errors(ext: &str, source: &str) -> Vec<String> {
-    let Some(lang) = lang_of(ext) else { return Vec::new() };
-    let s = Scan { c: source.chars().collect(), lang };
+    let Some(lang) = lang_of(ext) else {
+        return Vec::new();
+    };
+    let s = Scan {
+        c: source.chars().collect(),
+        lang,
+    };
     let mut open: Vec<(char, usize)> = Vec::new();
     let mut errors = Vec::new();
     let mut line = 1usize;
@@ -47,7 +64,11 @@ pub fn bracket_errors(ext: &str, source: &str) -> Vec<String> {
             '\n' => line += 1,
             '(' | '[' | '{' => open.push((ch, line)),
             ')' | ']' | '}' => {
-                let want = match ch { ')' => '(', ']' => '[', _ => '{' };
+                let want = match ch {
+                    ')' => '(',
+                    ']' => '[',
+                    _ => '{',
+                };
                 // Close back to the matching opener, naming the ones skipped:
                 // `g(1;` then `}` is a missing `)`, not a stray `}`.
                 match open.iter().rposition(|(o, _)| *o == want) {
@@ -70,16 +91,23 @@ pub fn bracket_errors(ext: &str, source: &str) -> Vec<String> {
     errors
 }
 
-struct Scan { c: Vec<char>, lang: Lang }
+struct Scan {
+    c: Vec<char>,
+    lang: Lang,
+}
 
 impl Scan {
-    fn at(&self, i: usize) -> char { self.c.get(i).copied().unwrap_or('\0') }
+    fn at(&self, i: usize) -> char {
+        self.c.get(i).copied().unwrap_or('\0')
+    }
 
     fn starts(&self, i: usize, text: &str) -> bool {
         text.chars().enumerate().all(|(k, ch)| self.at(i + k) == ch)
     }
 
-    fn ident(ch: char) -> bool { ch.is_alphanumeric() || ch == '_' }
+    fn ident(ch: char) -> bool {
+        ch.is_alphanumeric() || ch == '_'
+    }
 
     /// The index after a comment or literal starting at `i`, or `i` when
     /// the character at `i` is code.
@@ -87,18 +115,32 @@ impl Scan {
         let ch = self.at(i);
         let lang = self.lang;
         if lang == Lang::Python {
-            if ch == '#' { return self.to_eol(i); }
-            if ch == '\'' || ch == '"' { return self.quoted(i, true); }
+            if ch == '#' {
+                return self.to_eol(i);
+            }
+            if ch == '\'' || ch == '"' {
+                return self.quoted(i, true);
+            }
             return i;
         }
-        if ch == '/' && self.at(i + 1) == '/' { return self.to_eol(i); }
-        if ch == '/' && self.at(i + 1) == '*' && lang != Lang::Zig { return self.block_comment(i); }
+        if ch == '/' && self.at(i + 1) == '/' {
+            return self.to_eol(i);
+        }
+        if ch == '/' && self.at(i + 1) == '*' && lang != Lang::Zig {
+            return self.block_comment(i);
+        }
         match lang {
             Lang::Rust => self.rust(i),
             Lang::Js => {
-                if ch == '\'' || ch == '"' { return self.quoted(i, false); }
-                if ch == '`' { return self.template(i); }
-                if ch == '/' && self.regex_can_start(i) { return self.regex(i); }
+                if ch == '\'' || ch == '"' {
+                    return self.quoted(i, false);
+                }
+                if ch == '`' {
+                    return self.template(i);
+                }
+                if ch == '/' && self.regex_can_start(i) {
+                    return self.regex(i);
+                }
                 i
             }
             Lang::Go => match ch {
@@ -108,8 +150,12 @@ impl Scan {
             },
             Lang::Cpp if ch == '"' && self.at(i.wrapping_sub(1)) == 'R' => self.cpp_raw(i),
             Lang::CSharp if ch == '@' && self.at(i + 1) == '"' => self.verbatim(i + 1),
-            Lang::CSharp if ch == '$' && self.at(i + 1) == '@' && self.at(i + 2) == '"' => self.verbatim(i + 2),
-            Lang::Swift if ch == '#' && (self.at(i + 1) == '"' || self.at(i + 1) == '#') => self.swift_raw(i),
+            Lang::CSharp if ch == '$' && self.at(i + 1) == '@' && self.at(i + 2) == '"' => {
+                self.verbatim(i + 2)
+            }
+            Lang::Swift if ch == '#' && (self.at(i + 1) == '"' || self.at(i + 1) == '#') => {
+                self.swift_raw(i)
+            }
             Lang::Zig if ch == '\\' && self.at(i + 1) == '\\' => self.to_eol(i),
             _ if ch == '"' || (ch == '\'' && lang != Lang::Swift) => {
                 let triple = matches!(lang, Lang::Jvm | Lang::CSharp | Lang::Swift | Lang::Dart);
@@ -121,7 +167,9 @@ impl Scan {
 
     fn to_eol(&self, i: usize) -> usize {
         let mut j = i;
-        while j < self.c.len() && self.c[j] != '\n' { j += 1; }
+        while j < self.c.len() && self.c[j] != '\n' {
+            j += 1;
+        }
         j
     }
 
@@ -129,7 +177,9 @@ impl Scan {
     fn until(&self, from: usize, close: &str) -> usize {
         let mut j = from;
         while j < self.c.len() {
-            if self.starts(j, close) { return j + close.chars().count(); }
+            if self.starts(j, close) {
+                return j + close.chars().count();
+            }
             j += 1;
         }
         self.c.len()
@@ -140,11 +190,17 @@ impl Scan {
         let mut depth = 0usize;
         let mut j = i;
         while j < self.c.len() {
-            if self.starts(j, "/*") { depth += 1; j += 2; continue; }
+            if self.starts(j, "/*") {
+                depth += 1;
+                j += 2;
+                continue;
+            }
             if self.starts(j, "*/") {
                 depth -= 1;
                 j += 2;
-                if depth == 0 || !nests { return j; }
+                if depth == 0 || !nests {
+                    return j;
+                }
                 continue;
             }
             j += 1;
@@ -161,8 +217,13 @@ impl Scan {
             let close: String = [q, q, q].iter().collect();
             let mut j = i + 3;
             while j < self.c.len() {
-                if self.c[j] == '\\' { j += 2; continue; }
-                if self.starts(j, &close) { return j + 3; }
+                if self.c[j] == '\\' {
+                    j += 2;
+                    continue;
+                }
+                if self.starts(j, &close) {
+                    return j + 3;
+                }
                 j += 1;
             }
             return self.c.len();
@@ -184,11 +245,19 @@ impl Scan {
         // Raw strings: r"..", r#".."#, br"..", cr#".."#.
         if (ch == 'r' || ch == 'b' || ch == 'c') && !Self::ident(self.at(i.wrapping_sub(1))) {
             let mut j = i + 1;
-            if ch != 'r' && self.at(j) == 'r' { j += 1; } else if ch != 'r' { return i; }
+            if ch != 'r' && self.at(j) == 'r' {
+                j += 1;
+            } else if ch != 'r' {
+                return i;
+            }
             let hashes_start = j;
-            while self.at(j) == '#' { j += 1; }
+            while self.at(j) == '#' {
+                j += 1;
+            }
             if self.at(j) == '"' {
-                let close: String = std::iter::once('"').chain(std::iter::repeat_n('#', j - hashes_start)).collect();
+                let close: String = std::iter::once('"')
+                    .chain(std::iter::repeat_n('#', j - hashes_start))
+                    .collect();
                 return self.until(j + 1, &close);
             }
             return i;
@@ -208,10 +277,14 @@ impl Scan {
             // 'x' and '\n', '\u{1F600}' are characters; 'a in <'a> is a lifetime.
             if self.at(i + 1) == '\\' {
                 let mut j = i + 2;
-                while j < self.c.len() && self.c[j] != '\'' && self.c[j] != '\n' { j += 1; }
+                while j < self.c.len() && self.c[j] != '\'' && self.c[j] != '\n' {
+                    j += 1;
+                }
                 return j + 1;
             }
-            if self.at(i + 2) == '\'' { return i + 3; }
+            if self.at(i + 2) == '\'' {
+                return i + 3;
+            }
             return i + 1;
         }
         i
@@ -229,8 +302,15 @@ impl Scan {
                     j += 2;
                     while j < self.c.len() && depth > 0 {
                         let next = self.skip(j);
-                        if next > j { j = next; continue; }
-                        match self.c[j] { '{' => depth += 1, '}' => depth -= 1, _ => {} }
+                        if next > j {
+                            j = next;
+                            continue;
+                        }
+                        match self.c[j] {
+                            '{' => depth += 1,
+                            '}' => depth -= 1,
+                            _ => {}
+                        }
                         j += 1;
                     }
                 }
@@ -243,16 +323,37 @@ impl Scan {
     /// A `/` starts a regex after an operator, an opening bracket, a comma,
     /// or a keyword such as `return`; after a value it is division.
     fn regex_can_start(&self, i: usize) -> bool {
-        if self.at(i + 1) == '/' || self.at(i + 1) == '*' { return false; }
+        if self.at(i + 1) == '/' || self.at(i + 1) == '*' {
+            return false;
+        }
         let mut j = i;
-        while j > 0 && (self.c[j - 1] == ' ' || self.c[j - 1] == '\t') { j -= 1; }
-        if j == 0 { return true; }
+        while j > 0 && (self.c[j - 1] == ' ' || self.c[j - 1] == '\t') {
+            j -= 1;
+        }
+        if j == 0 {
+            return true;
+        }
         let prev = self.c[j - 1];
         if Self::ident(prev) {
             let mut k = j;
-            while k > 0 && Self::ident(self.c[k - 1]) { k -= 1; }
+            while k > 0 && Self::ident(self.c[k - 1]) {
+                k -= 1;
+            }
             let word: String = self.c[k..j].iter().collect();
-            return matches!(word.as_str(), "return" | "typeof" | "case" | "in" | "of" | "delete" | "void" | "throw" | "new" | "yield" | "await");
+            return matches!(
+                word.as_str(),
+                "return"
+                    | "typeof"
+                    | "case"
+                    | "in"
+                    | "of"
+                    | "delete"
+                    | "void"
+                    | "throw"
+                    | "new"
+                    | "yield"
+                    | "await"
+            );
         }
         !matches!(prev, ')' | ']' | '}' | '"' | '\'' | '`' | '.')
     }
@@ -264,8 +365,14 @@ impl Scan {
             match self.c[j] {
                 '\\' => j += 2,
                 '\n' => return i + 1, // not a regex after all; count the `/` as code
-                '[' => { class = true; j += 1; }
-                ']' => { class = false; j += 1; }
+                '[' => {
+                    class = true;
+                    j += 1;
+                }
+                ']' => {
+                    class = false;
+                    j += 1;
+                }
                 '/' if !class => return j + 1,
                 _ => j += 1,
             }
@@ -277,8 +384,13 @@ impl Scan {
     fn cpp_raw(&self, i: usize) -> usize {
         let mut j = i + 1;
         let mut delim = String::new();
-        while j < self.c.len() && self.c[j] != '(' && delim.len() <= 16 { delim.push(self.c[j]); j += 1; }
-        if self.at(j) != '(' { return self.quoted(i, false); }
+        while j < self.c.len() && self.c[j] != '(' && delim.len() <= 16 {
+            delim.push(self.c[j]);
+            j += 1;
+        }
+        if self.at(j) != '(' {
+            return self.quoted(i, false);
+        }
         self.until(j + 1, &format!("){delim}\""))
     }
 
@@ -287,7 +399,10 @@ impl Scan {
         let mut j = quote + 1;
         while j < self.c.len() {
             if self.c[j] == '"' {
-                if self.at(j + 1) == '"' { j += 2; continue; }
+                if self.at(j + 1) == '"' {
+                    j += 2;
+                    continue;
+                }
                 return j + 1;
             }
             j += 1;
@@ -298,10 +413,18 @@ impl Scan {
     /// Swift `#"..."#`, `##"""..."""##`.
     fn swift_raw(&self, i: usize) -> usize {
         let mut j = i;
-        while self.at(j) == '#' { j += 1; }
-        if self.at(j) != '"' { return i; }
+        while self.at(j) == '#' {
+            j += 1;
+        }
+        if self.at(j) != '"' {
+            return i;
+        }
         let hashes: String = "#".repeat(j - i);
-        let quotes = if self.starts(j, "\"\"\"") { "\"\"\"" } else { "\"" };
+        let quotes = if self.starts(j, "\"\"\"") {
+            "\"\"\""
+        } else {
+            "\""
+        };
         self.until(j + quotes.len(), &format!("{quotes}{hashes}"))
     }
 }
@@ -329,16 +452,32 @@ mod tests {
             ("txt", "("),
         ];
         for (ext, source) in cases {
-            assert_eq!(bracket_errors(ext, source), Vec::<String>::new(), "{ext}: {source}");
+            assert_eq!(
+                bracket_errors(ext, source),
+                Vec::<String>::new(),
+                "{ext}: {source}"
+            );
         }
     }
 
     #[test]
     fn real_mistakes_are_reported_with_lines() {
-        assert_eq!(bracket_errors("rs", "fn f() {\n    g(1;\n}\n"), vec!["line 2: '(' is never closed"]);
-        assert_eq!(bracket_errors("py", "def f(:\n    pass\n"), vec!["line 1: '(' is never closed"]);
-        assert_eq!(bracket_errors("ts", "function f() {\n  return 1;\n"), vec!["line 1: '{' is never closed"]);
-        assert_eq!(bracket_errors("go", "func f() {\n}}\n"), vec!["line 2: unbalanced '}'"]);
+        assert_eq!(
+            bracket_errors("rs", "fn f() {\n    g(1;\n}\n"),
+            vec!["line 2: '(' is never closed"]
+        );
+        assert_eq!(
+            bracket_errors("py", "def f(:\n    pass\n"),
+            vec!["line 1: '(' is never closed"]
+        );
+        assert_eq!(
+            bracket_errors("ts", "function f() {\n  return 1;\n"),
+            vec!["line 1: '{' is never closed"]
+        );
+        assert_eq!(
+            bracket_errors("go", "func f() {\n}}\n"),
+            vec!["line 2: unbalanced '}'"]
+        );
         assert_eq!(bracket_errors("rs", &"}".repeat(20)).len(), 5);
     }
 }

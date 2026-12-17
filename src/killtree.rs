@@ -44,31 +44,45 @@ impl Tree {
         static NEXT: AtomicU64 = AtomicU64::new(1);
         let id = NEXT.fetch_add(1, Ordering::Relaxed);
         let group = Group::of(child);
-        if let Ok(mut all) = live().lock() { all.push((id, group.clone())); }
+        if let Ok(mut all) = live().lock() {
+            all.push((id, group.clone()));
+        }
         Tree { id, group }
     }
 
     /// Stop every process of the group. Safe to call when all have ended.
     pub fn stop(self) {
         // When stop_all got here first it has stopped (and closed) the group.
-        let listed = live().lock().map(|mut all| {
-            let before = all.len();
-            all.retain(|(id, _)| *id != self.id);
-            all.len() != before
-        }).unwrap_or(true);
-        if listed { self.group.stop(); }
+        let listed = live()
+            .lock()
+            .map(|mut all| {
+                let before = all.len();
+                all.retain(|(id, _)| *id != self.id);
+                all.len() != before
+            })
+            .unwrap_or(true);
+        if listed {
+            self.group.stop();
+        }
     }
 }
 
 /// Stop every group still running, for a server that is shutting down.
 pub fn stop_all() {
-    let groups: Vec<Group> = live().lock().map(|mut all| all.drain(..).map(|(_, g)| g).collect()).unwrap_or_default();
-    for group in groups { group.stop(); }
+    let groups: Vec<Group> = live()
+        .lock()
+        .map(|mut all| all.drain(..).map(|(_, g)| g).collect())
+        .unwrap_or_default();
+    for group in groups {
+        group.stop();
+    }
 }
 
 #[cfg(unix)]
 #[derive(Clone)]
-struct Group { pgid: i32 }
+struct Group {
+    pgid: i32,
+}
 
 #[cfg(unix)]
 extern "C" {
@@ -78,7 +92,9 @@ extern "C" {
 #[cfg(unix)]
 impl Group {
     fn of(child: &Child) -> Group {
-        Group { pgid: child.id() as i32 }
+        Group {
+            pgid: child.id() as i32,
+        }
     }
 
     fn stop(&self) {
@@ -86,7 +102,9 @@ impl Group {
         if self.pgid > 1 {
             // SAFETY: kill(2) with a negative pid signals that process group;
             // it touches no memory of ours.
-            unsafe { kill(-self.pgid, SIGKILL); }
+            unsafe {
+                kill(-self.pgid, SIGKILL);
+            }
         }
     }
 }
@@ -96,15 +114,22 @@ impl Group {
 pub fn alive(pid: u32) -> bool {
     // SAFETY: signal 0 only checks that the process exists.
     let found = unsafe { kill(pid as i32, 0) } == 0;
-    if !found { return false; }
+    if !found {
+        return false;
+    }
     // A killed child of another process stays a zombie until reaped; it is
     // not running.
-    std::fs::read_to_string(format!("/proc/{pid}/stat")).map(|s| !s.split(") ").nth(1).unwrap_or("").starts_with('Z')).unwrap_or(true)
+    std::fs::read_to_string(format!("/proc/{pid}/stat"))
+        .map(|s| !s.split(") ").nth(1).unwrap_or("").starts_with('Z'))
+        .unwrap_or(true)
 }
 
 #[cfg(windows)]
 #[derive(Clone)]
-struct Group { job: usize, pid: u32 }
+struct Group {
+    job: usize,
+    pid: u32,
+}
 
 #[cfg(windows)]
 mod win {
@@ -126,7 +151,9 @@ mod win {
 
     #[repr(C)]
     #[derive(Default)]
-    pub struct IoCounters { pub counts: [u64; 6] }
+    pub struct IoCounters {
+        pub counts: [u64; 6],
+    }
 
     #[repr(C)]
     #[derive(Default)]
@@ -145,7 +172,12 @@ mod win {
     #[link(name = "kernel32")]
     extern "system" {
         pub fn CreateJobObjectW(attributes: *mut core::ffi::c_void, name: *const u16) -> Handle;
-        pub fn SetInformationJobObject(job: Handle, class: i32, info: *mut core::ffi::c_void, len: u32) -> i32;
+        pub fn SetInformationJobObject(
+            job: Handle,
+            class: i32,
+            info: *mut core::ffi::c_void,
+            len: u32,
+        ) -> i32;
         pub fn AssignProcessToJobObject(job: Handle, process: Handle) -> i32;
         pub fn TerminateJobObject(job: Handle, exit_code: u32) -> i32;
         pub fn CloseHandle(handle: Handle) -> i32;
@@ -165,12 +197,20 @@ impl Group {
             if !job.is_null() {
                 let mut info = win::ExtendedLimit::default();
                 info.basic.limit_flags = win::KILL_ON_JOB_CLOSE;
-                win::SetInformationJobObject(job, win::EXTENDED_LIMIT_INFORMATION, &mut info as *mut _ as *mut core::ffi::c_void, std::mem::size_of::<win::ExtendedLimit>() as u32);
+                win::SetInformationJobObject(
+                    job,
+                    win::EXTENDED_LIMIT_INFORMATION,
+                    &mut info as *mut _ as *mut core::ffi::c_void,
+                    std::mem::size_of::<win::ExtendedLimit>() as u32,
+                );
                 win::AssignProcessToJobObject(job, child.as_raw_handle() as win::Handle);
             }
             job as usize
         };
-        Group { job, pid: child.id() }
+        Group {
+            job,
+            pid: child.id(),
+        }
     }
 
     fn stop(&self) {
@@ -178,8 +218,11 @@ impl Group {
         // it; taskkill follows the parent links to those while the parent
         // still runs.
         if alive(self.pid) {
-            let _ = Command::new("taskkill").args(["/T", "/F", "/PID", &self.pid.to_string()])
-                .stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null())
+            let _ = Command::new("taskkill")
+                .args(["/T", "/F", "/PID", &self.pid.to_string()])
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
                 .status();
         }
         if self.job != 0 {
@@ -201,7 +244,9 @@ pub fn alive(pid: u32) -> bool {
     // local.
     unsafe {
         let handle = win::OpenProcess(QUERY_LIMITED_INFORMATION, 0, pid);
-        if handle.is_null() { return false; }
+        if handle.is_null() {
+            return false;
+        }
         let mut code = 0u32;
         let ok = win::GetExitCodeProcess(handle, &mut code);
         win::CloseHandle(handle);
@@ -215,9 +260,13 @@ struct Group;
 
 #[cfg(not(any(unix, windows)))]
 impl Group {
-    fn of(_child: &Child) -> Group { Group }
+    fn of(_child: &Child) -> Group {
+        Group
+    }
     fn stop(&self) {}
 }
 
 #[cfg(not(any(unix, windows)))]
-pub fn alive(_pid: u32) -> bool { false }
+pub fn alive(_pid: u32) -> bool {
+    false
+}

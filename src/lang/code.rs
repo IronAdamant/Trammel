@@ -65,7 +65,9 @@ pub fn lex(source: &str, style: Style) -> Tree {
         }
         if chars[i].is_ascii_digit() {
             i += 1;
-            while i < chars.len() && (chars[i].is_ascii_digit() || chars[i] == '.' || chars[i] == '_') {
+            while i < chars.len()
+                && (chars[i].is_ascii_digit() || chars[i] == '.' || chars[i] == '_')
+            {
                 i += 1;
             }
             builder.leaf(kind::NUMBER, start, byte_at(&chars, i));
@@ -88,19 +90,34 @@ fn is_ident_continue(c: char) -> bool {
 
 fn is_comment(chars: &[char], i: usize, style: Style) -> bool {
     match style {
-        Style::C => chars[i] == '/' && i + 1 < chars.len() && (chars[i + 1] == '/' || chars[i + 1] == '*'),
+        Style::C => {
+            chars[i] == '/' && i + 1 < chars.len() && (chars[i + 1] == '/' || chars[i + 1] == '*')
+        }
         Style::Hash => chars[i] == '#',
-        Style::Php => chars[i] == '#' || (chars[i] == '/' && i + 1 < chars.len() && (chars[i + 1] == '/' || chars[i + 1] == '*')),
+        Style::Php => {
+            chars[i] == '#'
+                || (chars[i] == '/'
+                    && i + 1 < chars.len()
+                    && (chars[i + 1] == '/' || chars[i + 1] == '*'))
+        }
     }
 }
 
 fn comment_end(chars: &[char], i: usize, style: Style) -> usize {
-    if matches!(style, Style::C | Style::Php) && chars[i] == '/' && i + 1 < chars.len() && chars[i + 1] == '*' {
+    if matches!(style, Style::C | Style::Php)
+        && chars[i] == '/'
+        && i + 1 < chars.len()
+        && chars[i + 1] == '*'
+    {
         let mut j = i + 2;
         while j + 1 < chars.len() && !(chars[j] == '*' && chars[j + 1] == '/') {
             j += 1;
         }
-        return if j + 1 < chars.len() { j + 2 } else { chars.len() };
+        return if j + 1 < chars.len() {
+            j + 2
+        } else {
+            chars.len()
+        };
     }
     if matches!(style, Style::C | Style::Php) && chars[i] == '/' {
         let mut j = i + 2;
@@ -137,4 +154,3 @@ fn string_end(chars: &[char], i: usize) -> Option<usize> {
     }
     Some(chars.len())
 }
-

@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 /// Build a `git` command targeting `dir` that never takes optional locks or
-/// prompts on stdin/terminal (`PA-03` `#144`).
+/// prompts on stdin/terminal.
 pub(crate) fn git_cmd(dir: &Path) -> Command {
     let mut cmd = Command::new(crate::harness::program("git"));
     cmd.arg("--no-optional-locks")
@@ -26,8 +26,8 @@ fn git(dir: &Path) -> Command {
     git_cmd(dir)
 }
 
-/// Snapshot of a repository's worktree/HEAD posture for `PA-06` `#45`
-/// detached-worktree preflight checks.
+/// Snapshot of a repository's worktree/HEAD posture for uncommitted-diff
+/// preflight checks.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct WorktreeState {
     pub in_git: bool,
@@ -92,7 +92,12 @@ pub fn worktree_state(root: &Path) -> WorktreeState {
         .output()
         .map(|o| o.status.success() && !o.stdout.is_empty())
         .unwrap_or(false);
-    WorktreeState { in_git: true, detached_head, linked_worktree, dirty }
+    WorktreeState {
+        in_git: true,
+        detached_head,
+        linked_worktree,
+        dirty,
+    }
 }
 
 fn text(out: &std::process::Output) -> String {
@@ -104,12 +109,30 @@ pub fn resolve(root: &Path, reference: &str) -> Result<String, String> {
     if reference.trim().is_empty() || reference.starts_with('-') {
         return Err(format!("ref {reference:?} is not a commit name"));
     }
-    let out = git(root).args(["rev-parse", "--verify", "--quiet", &format!("{reference}^{{commit}}")]).output()
+    let out = git(root)
+        .args([
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            &format!("{reference}^{{commit}}"),
+        ])
+        .output()
         .map_err(|e| format!("could not run git: {e}"))?;
     if !out.status.success() {
-        let inside = git(root).args(["rev-parse", "--is-inside-work-tree"]).output().map(|o| o.status.success()).unwrap_or(false);
-        if !inside { return Err(format!("{} is not in a git work tree, so ref {reference:?} cannot be checked out", root.display())); }
-        return Err(format!("ref {reference:?} names no commit in this repository"));
+        let inside = git(root)
+            .args(["rev-parse", "--is-inside-work-tree"])
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false);
+        if !inside {
+            return Err(format!(
+                "{} is not in a git work tree, so ref {reference:?} cannot be checked out",
+                root.display()
+            ));
+        }
+        return Err(format!(
+            "ref {reference:?} names no commit in this repository"
+        ));
     }
     Ok(text(&out))
 }
@@ -117,40 +140,103 @@ pub fn resolve(root: &Path, reference: &str) -> Result<String, String> {
 /// Write the files of `commit` that lie under `root` into `staging`. Returns
 /// the directory that corresponds to `root` inside `staging` and the files,
 /// relative to it with `/`.
-pub fn checkout(root: &Path, commit: &str, staging: &Path) -> Result<(PathBuf, Vec<String>), String> {
-    let top = git(root).args(["rev-parse", "--show-toplevel"]).output().map_err(|e| e.to_string())?;
-    if !top.status.success() { return Err(format!("{} is not in a git work tree", root.display())); }
+pub fn checkout(
+    root: &Path,
+    commit: &str,
+    staging: &Path,
+) -> Result<(PathBuf, Vec<String>), String> {
+    let top = git(root)
+        .args(["rev-parse", "--show-toplevel"])
+        .output()
+        .map_err(|e| e.to_string())?;
+    if !top.status.success() {
+        return Err(format!("{} is not in a git work tree", root.display()));
+    }
     let top = PathBuf::from(text(&top));
-    let prefix = git(root).args(["rev-parse", "--show-prefix"]).output().map(|o| text(&o)).unwrap_or_default();
+    let prefix = git(root)
+        .args(["rev-parse", "--show-prefix"])
+        .output()
+        .map(|o| text(&o))
+        .unwrap_or_default();
     let _ = std::fs::remove_dir_all(staging);
     std::fs::create_dir_all(staging).map_err(|e| format!("{}: {e}", staging.display()))?;
     let index = staging.with_extension("index");
     let _ = std::fs::remove_file(&index);
     let result = (|| {
-        let read = git(&top).env("GIT_INDEX_FILE", &index).args(["read-tree", commit]).output().map_err(|e| e.to_string())?;
-        if !read.status.success() { return Err(format!("git read-tree {commit}: {}", String::from_utf8_lossy(&read.stderr).trim())); }
+        let read = git(&top)
+            .env("GIT_INDEX_FILE", &index)
+            .args(["read-tree", commit])
+            .output()
+            .map_err(|e| e.to_string())?;
+        if !read.status.success() {
+            return Err(format!(
+                "git read-tree {commit}: {}",
+                String::from_utf8_lossy(&read.stderr).trim()
+            ));
+        }
         let mut list = git(&top);
-        list.env("GIT_INDEX_FILE", &index).args(["ls-files", "-z", "--"]);
-        if !prefix.is_empty() { list.arg(&prefix); }
+        list.env("GIT_INDEX_FILE", &index)
+            .args(["ls-files", "-z", "--"]);
+        if !prefix.is_empty() {
+            list.arg(&prefix);
+        }
         let listed = list.output().map_err(|e| e.to_string())?;
-        if !listed.status.success() { return Err(format!("git ls-files: {}", String::from_utf8_lossy(&listed.stderr).trim())); }
-        let paths: Vec<String> = String::from_utf8_lossy(&listed.stdout).split('\0').filter(|p| !p.is_empty()).map(String::from).collect();
-        let dest = format!("{}/", staging.display().to_string().replace('\\', "/").trim_end_matches('/'));
-        let mut child = git(&top).env("GIT_INDEX_FILE", &index)
-            .args(["checkout-index", "-f", "-z", "--stdin"]).arg(format!("--prefix={dest}"))
-            .stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped())
-            .spawn().map_err(|e| e.to_string())?;
+        if !listed.status.success() {
+            return Err(format!(
+                "git ls-files: {}",
+                String::from_utf8_lossy(&listed.stderr).trim()
+            ));
+        }
+        let paths: Vec<String> = String::from_utf8_lossy(&listed.stdout)
+            .split('\0')
+            .filter(|p| !p.is_empty())
+            .map(String::from)
+            .collect();
+        let dest = format!(
+            "{}/",
+            staging
+                .display()
+                .to_string()
+                .replace('\\', "/")
+                .trim_end_matches('/')
+        );
+        let mut child = git(&top)
+            .env("GIT_INDEX_FILE", &index)
+            .args(["checkout-index", "-f", "-z", "--stdin"])
+            .arg(format!("--prefix={dest}"))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|e| e.to_string())?;
         if let Some(mut input) = child.stdin.take() {
-            for path in &paths { input.write_all(path.as_bytes()).and_then(|_| input.write_all(b"\0")).map_err(|e| e.to_string())?; }
+            for path in &paths {
+                input
+                    .write_all(path.as_bytes())
+                    .and_then(|_| input.write_all(b"\0"))
+                    .map_err(|e| e.to_string())?;
+            }
         }
         let done = child.wait_with_output().map_err(|e| e.to_string())?;
-        if !done.status.success() { return Err(format!("git checkout-index: {}", String::from_utf8_lossy(&done.stderr).trim())); }
-        let files = paths.iter().filter_map(|p| p.strip_prefix(prefix.as_str()).map(String::from)).collect();
+        if !done.status.success() {
+            return Err(format!(
+                "git checkout-index: {}",
+                String::from_utf8_lossy(&done.stderr).trim()
+            ));
+        }
+        let files = paths
+            .iter()
+            .filter_map(|p| p.strip_prefix(prefix.as_str()).map(String::from))
+            .collect();
         Ok(files)
     })();
     let _ = std::fs::remove_file(&index);
     let files = result?;
-    let origin = if prefix.is_empty() { staging.to_path_buf() } else { staging.join(prefix.trim_end_matches('/')) };
+    let origin = if prefix.is_empty() {
+        staging.to_path_buf()
+    } else {
+        staging.join(prefix.trim_end_matches('/'))
+    };
     Ok((origin, files))
 }
 
@@ -159,8 +245,25 @@ mod tests {
     use super::*;
 
     fn run(dir: &Path, args: &[&str]) {
-        let out = Command::new("git").arg("-C").arg(dir).args(["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "core.autocrlf=false"]).args(args).output().unwrap();
-        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        let out = Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args([
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@example.com",
+                "-c",
+                "core.autocrlf=false",
+            ])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
     }
 
     #[test]
@@ -178,14 +281,28 @@ mod tests {
         let index_before = std::fs::read(dir.join(".git/index")).unwrap();
         let commit = resolve(&dir, "HEAD").unwrap();
         assert_eq!(commit.len(), 40);
-        assert!(resolve(&dir, "no-such-branch").unwrap_err().contains("names no commit"));
+        assert!(resolve(&dir, "no-such-branch")
+            .unwrap_err()
+            .contains("names no commit"));
         assert!(resolve(&dir, "--all").is_err(), "an option is not a ref");
         let staging = dir.with_extension("stage");
         let (origin, files) = checkout(&dir, &commit, &staging).unwrap();
         assert_eq!(files, vec![".gitattributes", "sub/guard.txt", "top.rs"]);
-        assert_eq!(std::fs::read(origin.join("sub/guard.txt")).unwrap(), b"a\r\nb\r\n", "eol=crlf applied as a checkout would");
-        assert_eq!(std::fs::read(dir.join("sub/guard.txt")).unwrap(), b"a\nb\n", "the working tree is untouched");
-        assert_eq!(std::fs::read(dir.join(".git/index")).unwrap(), index_before, "the project's index is untouched");
+        assert_eq!(
+            std::fs::read(origin.join("sub/guard.txt")).unwrap(),
+            b"a\r\nb\r\n",
+            "eol=crlf applied as a checkout would"
+        );
+        assert_eq!(
+            std::fs::read(dir.join("sub/guard.txt")).unwrap(),
+            b"a\nb\n",
+            "the working tree is untouched"
+        );
+        assert_eq!(
+            std::fs::read(dir.join(".git/index")).unwrap(),
+            index_before,
+            "the project's index is untouched"
+        );
         // From a subdirectory only its files come back, relative to it.
         let (origin, files) = checkout(&dir.join("sub"), &commit, &staging).unwrap();
         assert_eq!(files, vec!["guard.txt"]);

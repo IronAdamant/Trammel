@@ -16,11 +16,23 @@ pub struct Failure {
 
 impl Failure {
     pub fn new(code: &'static str, message: impl Into<String>, hint: impl Into<String>) -> Failure {
-        Failure { code, message: message.into(), hint: hint.into(), retryable: false, exit: 1 }
+        Failure {
+            code,
+            message: message.into(),
+            hint: hint.into(),
+            retryable: false,
+            exit: 1,
+        }
     }
 
     pub fn usage(message: impl Into<String>) -> Failure {
-        Failure { code: "usage", message: message.into(), hint: "Run trammel --help".into(), retryable: false, exit: 2 }
+        Failure {
+            code: "usage",
+            message: message.into(),
+            hint: "Run trammel --help".into(),
+            retryable: false,
+            exit: 2,
+        }
     }
 
     pub fn value(&self) -> Value {

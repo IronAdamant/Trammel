@@ -52,19 +52,34 @@ pub fn enabled() -> bool {
 /// True while fewer than `MAX_RUNNING` jobs run, so a caller can refuse
 /// before it prepares a copy.
 pub fn has_room() -> bool {
-    jobs().lock().map(|all| all.iter().filter(|j| j.result.is_none()).count() < MAX_RUNNING).unwrap_or(false)
+    jobs()
+        .lock()
+        .map(|all| all.iter().filter(|j| j.result.is_none()).count() < MAX_RUNNING)
+        .unwrap_or(false)
 }
 
 fn text(value: &Value, key: &str) -> String {
-    crate::canon::get(value, key).and_then(crate::canon::as_str).unwrap_or("").to_string()
+    crate::canon::get(value, key)
+        .and_then(crate::canon::as_str)
+        .unwrap_or("")
+        .to_string()
 }
 
 /// Run `work` on its own thread as a job. `cancel` is the flag the work
 /// watches (the verify request's). `command` and `tree` describe it in the
 /// summary. Err(reason) when too many run.
-pub fn start(timeout_s: u64, command: &str, tree: &str, cancel: Arc<AtomicBool>, work: impl FnOnce() -> Value + Send + 'static) -> Result<Value, String> {
+pub fn start(
+    timeout_s: u64,
+    command: &str,
+    tree: &str,
+    cancel: Arc<AtomicBool>,
+    work: impl FnOnce() -> Value + Send + 'static,
+) -> Result<Value, String> {
     static NEXT: AtomicU64 = AtomicU64::new(1);
-    let stamp = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
     let id = format!("verify-{stamp}-{}", NEXT.fetch_add(1, Ordering::Relaxed));
     let what = format!("`{command}` on {tree}");
     {
@@ -73,16 +88,27 @@ pub fn start(timeout_s: u64, command: &str, tree: &str, cancel: Arc<AtomicBool>,
         if running >= MAX_RUNNING {
             return Err(format!("{running} verify jobs are already running"));
         }
-        all.push(Job { id: id.clone(), started: Instant::now(), timeout_s, what: what.clone(), cancel, result: None });
+        all.push(Job {
+            id: id.clone(),
+            started: Instant::now(),
+            timeout_s,
+            what: what.clone(),
+            cancel,
+            result: None,
+        });
     }
     let thread_id = id.clone();
     std::thread::spawn(move || {
         let verdict = work();
         if let Ok(mut all) = jobs().lock() {
-            if let Some(job) = all.iter_mut().find(|j| j.id == thread_id) { job.result = Some(verdict); }
+            if let Some(job) = all.iter_mut().find(|j| j.id == thread_id) {
+                job.result = Some(verdict);
+            }
             // Drop the oldest finished jobs beyond the limit.
             while all.iter().filter(|j| j.result.is_some()).count() > KEEP_FINISHED {
-                let Some(oldest) = all.iter().position(|j| j.result.is_some()) else { break };
+                let Some(oldest) = all.iter().position(|j| j.result.is_some()) else {
+                    break;
+                };
                 all.remove(oldest);
             }
         }
@@ -108,7 +134,9 @@ pub fn start_verify(mut request: VerifyRequest) -> Result<Value, String> {
     request.cancel = Some(Arc::clone(&cancel));
     let timeout_s = request.timeout.as_secs();
     let command = request.test_cmd.join(" ");
-    start(timeout_s, &command, "the working tree", cancel, move || harness::verify(&request))
+    start(timeout_s, &command, "the working tree", cancel, move || {
+        harness::verify(&request)
+    })
 }
 
 enum Seen {
@@ -121,11 +149,27 @@ enum Seen {
 fn wait_for(id: &str, wait_s: f64) -> Seen {
     let deadline = Instant::now() + Duration::from_secs_f64(wait_s.clamp(0.0, MAX_WAIT_S));
     loop {
-        let snapshot = jobs().lock().ok().and_then(|all| all.iter().find(|j| j.id == id).map(|j| (j.started.elapsed(), j.timeout_s, j.what.clone(), j.result.clone(), j.cancel.load(Ordering::Relaxed))));
-        let Some((elapsed, timeout_s, what, result, cancelling)) = snapshot else { return Seen::Missing };
+        let snapshot = jobs().lock().ok().and_then(|all| {
+            all.iter().find(|j| j.id == id).map(|j| {
+                (
+                    j.started.elapsed(),
+                    j.timeout_s,
+                    j.what.clone(),
+                    j.result.clone(),
+                    j.cancel.load(Ordering::Relaxed),
+                )
+            })
+        });
+        let Some((elapsed, timeout_s, what, result, cancelling)) = snapshot else {
+            return Seen::Missing;
+        };
         let elapsed = crate::canon::py_round(elapsed.as_secs_f64(), 1);
-        if let Some(result) = result { return Seen::Done(elapsed, result); }
-        if Instant::now() >= deadline { return Seen::Running(elapsed, timeout_s, what, cancelling); }
+        if let Some(result) = result {
+            return Seen::Done(elapsed, result);
+        }
+        if Instant::now() >= deadline {
+            return Seen::Running(elapsed, timeout_s, what, cancelling);
+        }
         std::thread::sleep(Duration::from_millis(50));
     }
 }
@@ -170,10 +214,12 @@ pub fn status(id: &str, wait_s: f64) -> Value {
 /// Ask a job to stop. The test command and every process it started are
 /// stopped within a few milliseconds.
 pub fn cancel(id: &str) -> Value {
-    let found = jobs().lock().ok().and_then(|all| all.iter().find(|j| j.id == id).map(|j| {
-        j.cancel.store(true, Ordering::Relaxed);
-        j.result.is_some()
-    }));
+    let found = jobs().lock().ok().and_then(|all| {
+        all.iter().find(|j| j.id == id).map(|j| {
+            j.cancel.store(true, Ordering::Relaxed);
+            j.result.is_some()
+        })
+    });
     let (status, summary) = match found {
         None => ("not_found", "No such job; nothing to stop"),
         Some(true) => ("already_finished", "The job had already ended; job_status returns its result"),
@@ -190,10 +236,17 @@ pub fn cancel(id: &str) -> Value {
 /// stop any test command still running. For a server that is shutting down.
 pub fn stop_all(grace: Duration) {
     if let Ok(all) = jobs().lock() {
-        for job in all.iter().filter(|j| j.result.is_none()) { job.cancel.store(true, Ordering::Relaxed); }
+        for job in all.iter().filter(|j| j.result.is_none()) {
+            job.cancel.store(true, Ordering::Relaxed);
+        }
     }
     let until = Instant::now() + grace;
-    while Instant::now() < until && jobs().lock().map(|all| all.iter().any(|j| j.result.is_none())).unwrap_or(false) {
+    while Instant::now() < until
+        && jobs()
+            .lock()
+            .map(|all| all.iter().any(|j| j.result.is_none()))
+            .unwrap_or(false)
+    {
         std::thread::sleep(Duration::from_millis(20));
     }
     crate::killtree::stop_all();
@@ -203,45 +256,108 @@ pub fn stop_all(grace: Duration) {
 mod tests {
     use super::*;
 
-    fn field<'a>(value: &'a Value, key: &str) -> Option<&'a str> { crate::canon::get(value, key).and_then(crate::canon::as_str) }
+    fn field<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
+        crate::canon::get(value, key).and_then(crate::canon::as_str)
+    }
 
     #[test]
     fn a_job_returns_at_once_and_its_result_comes_from_job_status() {
         let dir = std::env::temp_dir().join(format!("trammel-jobs-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let started = start_verify(VerifyRequest::new(dir.clone(), harness::no_op_cmd(), Duration::from_secs(30))).unwrap();
+        let started = start_verify(VerifyRequest::new(
+            dir.clone(),
+            harness::no_op_cmd(),
+            Duration::from_secs(30),
+        ))
+        .unwrap();
         let id = field(&started, "job_id").unwrap().to_string();
         assert_eq!(field(&started, "status"), Some("running"));
-        assert!(field(&started, "summary").unwrap().starts_with("Verify job running"));
+        assert!(field(&started, "summary")
+            .unwrap()
+            .starts_with("Verify job running"));
         // The default wait is "until it ends".
         let done = status(&id, MAX_WAIT_S);
-        assert_eq!(field(&done, "status"), Some("completed"), "{}", crate::canon::stable(&done));
-        assert!(field(&done, "summary").unwrap().starts_with("PASS"), "{}", crate::canon::stable(&done));
+        assert_eq!(
+            field(&done, "status"),
+            Some("completed"),
+            "{}",
+            crate::canon::stable(&done)
+        );
+        assert!(
+            field(&done, "summary").unwrap().starts_with("PASS"),
+            "{}",
+            crate::canon::stable(&done)
+        );
         let result = crate::canon::get(&done, "result").unwrap();
-        assert_eq!(crate::canon::get(result, "success").and_then(crate::canon::as_bool), Some(true));
+        assert_eq!(
+            crate::canon::get(result, "success").and_then(crate::canon::as_bool),
+            Some(true)
+        );
         assert_eq!(field(&cancel(&id), "status"), Some("already_finished"));
-        assert_eq!(field(&status("verify-nope", 0.0), "status"), Some("not_found"));
+        assert_eq!(
+            field(&status("verify-nope", 0.0), "status"),
+            Some("not_found")
+        );
         // A failing command: as loud as a pass.
-        let failing: Vec<String> = if cfg!(windows) { vec!["cmd".into(), "/C".into(), "exit 3".into()] } else { vec!["sh".into(), "-c".into(), "exit 3".into()] };
-        let started = start_verify(VerifyRequest::new(dir.clone(), failing, Duration::from_secs(30))).unwrap();
+        let failing: Vec<String> = if cfg!(windows) {
+            vec!["cmd".into(), "/C".into(), "exit 3".into()]
+        } else {
+            vec!["sh".into(), "-c".into(), "exit 3".into()]
+        };
+        let started = start_verify(VerifyRequest::new(
+            dir.clone(),
+            failing,
+            Duration::from_secs(30),
+        ))
+        .unwrap();
         let done = status(field(&started, "job_id").unwrap(), MAX_WAIT_S);
-        assert_eq!(field(&done, "status"), Some("failed"), "{}", crate::canon::stable(&done));
-        assert!(field(&done, "summary").unwrap().starts_with("FAIL"), "{}", crate::canon::stable(&done));
+        assert_eq!(
+            field(&done, "status"),
+            Some("failed"),
+            "{}",
+            crate::canon::stable(&done)
+        );
+        assert!(
+            field(&done, "summary").unwrap().starts_with("FAIL"),
+            "{}",
+            crate::canon::stable(&done)
+        );
         // A slow job: no answer yet without waiting, then cancelled.
         let slow: Vec<String> = if cfg!(windows) {
-            vec!["powershell".into(), "-NoProfile".into(), "-NonInteractive".into(), "-Command".into(), "Start-Sleep -Seconds 30".into()]
+            vec![
+                "powershell".into(),
+                "-NoProfile".into(),
+                "-NonInteractive".into(),
+                "-Command".into(),
+                "Start-Sleep -Seconds 30".into(),
+            ]
         } else {
             vec!["sh".into(), "-c".into(), "sleep 30".into()]
         };
-        let started = start_verify(VerifyRequest::new(dir.clone(), slow, Duration::from_secs(60))).unwrap();
+        let started = start_verify(VerifyRequest::new(
+            dir.clone(),
+            slow,
+            Duration::from_secs(60),
+        ))
+        .unwrap();
         let id = field(&started, "job_id").unwrap().to_string();
         let now = status(&id, 0.2);
-        assert_eq!(field(&now, "status"), Some("running"), "{}", crate::canon::stable(&now));
+        assert_eq!(
+            field(&now, "status"),
+            Some("running"),
+            "{}",
+            crate::canon::stable(&now)
+        );
         assert!(field(&now, "next").unwrap().contains("Do not poll"));
         assert_eq!(field(&cancel(&id), "status"), Some("cancel_requested"));
         let gone = status(&id, 20.0);
-        assert_eq!(field(&gone, "status"), Some("cancelled"), "{}", crate::canon::stable(&gone));
+        assert_eq!(
+            field(&gone, "status"),
+            Some("cancelled"),
+            "{}",
+            crate::canon::stable(&gone)
+        );
         crate::workspace::forget(&dir);
         let _ = std::fs::remove_dir_all(&dir);
     }

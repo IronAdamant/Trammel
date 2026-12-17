@@ -48,13 +48,23 @@ fn check(root: &Path) -> Result<&'static str, String> {
         let bytes = std::fs::read(&path).unwrap_or_default();
         hits.extend(hits_in(&path, &String::from_utf8_lossy(&bytes)));
     }
-    if hits.is_empty() { Ok("no leftover markers") } else { Err(hits.join("\n")) }
+    if hits.is_empty() {
+        Ok("no leftover markers")
+    } else {
+        Err(hits.join("\n"))
+    }
 }
 
 fn main() -> ExitCode {
     match check(Path::new("src")) {
-        Ok(message) => { println!("{message}"); ExitCode::SUCCESS }
-        Err(hits) => { println!("{hits}"); ExitCode::from(1) }
+        Ok(message) => {
+            println!("{message}");
+            ExitCode::SUCCESS
+        }
+        Err(hits) => {
+            println!("{hits}");
+            ExitCode::from(1)
+        }
     }
 }
 
@@ -71,7 +81,11 @@ mod tests {
         std::fs::write(dir.join("a.rs"), "fn a() {}\n").unwrap();
         assert_eq!(check(&dir), Ok("no leftover markers"));
         std::fs::write(dir.join("lang/python/deep.rs"), "  // FIXME later  \r\n").unwrap();
-        std::fs::write(dir.join("lang/z.rs"), "let n = s.matches(\"TODO\").count();\n// TODO: finish\n").unwrap();
+        std::fs::write(
+            dir.join("lang/z.rs"),
+            "let n = s.matches(\"TODO\").count();\n// TODO: finish\n",
+        )
+        .unwrap();
         std::fs::write(dir.join("bin/b.rs"), "// count markers TODO\n").unwrap();
         std::fs::write(dir.join("notes.txt"), "TODO\n").unwrap();
         let sep = std::path::MAIN_SEPARATOR;

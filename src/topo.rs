@@ -12,7 +12,8 @@ pub fn topological_sort(deps: &BTreeMap<String, Vec<String>>) -> Vec<String> {
         }
     }
     let mut indeg: BTreeMap<String, i32> = all.iter().map(|n| (n.clone(), 0)).collect();
-    let mut rev: BTreeMap<String, Vec<String>> = all.iter().map(|n| (n.clone(), Vec::new())).collect();
+    let mut rev: BTreeMap<String, Vec<String>> =
+        all.iter().map(|n| (n.clone(), Vec::new())).collect();
     for (node, targets) in deps {
         *indeg.get_mut(node).unwrap() = targets.len() as i32;
         for target in targets {

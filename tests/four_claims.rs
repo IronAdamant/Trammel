@@ -51,7 +51,10 @@ fn four_processes_claim_one_store() {
                 .find(|row| canon::get(row, "id").and_then(canon::as_i64) == Some(id))
                 .unwrap()
                 .clone();
-            let owner = canon::get(&row, "claimed_by").and_then(canon::as_str).unwrap().to_string();
+            let owner = canon::get(&row, "claimed_by")
+                .and_then(canon::as_str)
+                .unwrap()
+                .to_string();
             let status = canon::get(&row, "status").and_then(canon::as_str).unwrap();
             assert_eq!(status, "running", "step {id}");
             if id >= 2 {
@@ -76,7 +79,10 @@ fn four_processes_claim_one_store() {
         .into_iter()
         .find(|row| canon::get(row, "id").and_then(canon::as_i64) == Some(2))
         .unwrap();
-    assert_eq!(canon::get(row, "claimed_by").and_then(canon::as_str), Some("agent-1"));
+    assert_eq!(
+        canon::get(row, "claimed_by").and_then(canon::as_str),
+        Some("agent-1")
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -99,7 +105,10 @@ fn spawn_one(dir: &std::path::Path, op: &str, worker: i64) -> std::process::Chil
 
 fn worker() {
     let dir = PathBuf::from(std::env::var("TRAMMEL_CLAIM_STORE").unwrap());
-    let worker: i64 = std::env::var("TRAMMEL_CLAIM_WORKER").unwrap().parse().unwrap();
+    let worker: i64 = std::env::var("TRAMMEL_CLAIM_WORKER")
+        .unwrap()
+        .parse()
+        .unwrap();
     let op = std::env::var("TRAMMEL_CLAIM_OP").unwrap_or_else(|_| "claim".into());
     let agent = format!("agent-{worker}");
     let mut store = Store::open(&dir).expect("open store");

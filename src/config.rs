@@ -46,19 +46,32 @@ fn from_value(value: &Value) -> ProjectConfig {
         focus_globs: string_list(value, "focus_globs"),
         max_files: crate::canon::get(value, "max_files").and_then(crate::canon::as_i64),
         test_cmd: cmd_field(value, "test_cmd"),
-        telemetry: crate::canon::get(value, "telemetry").and_then(crate::canon::as_bool).unwrap_or(false),
-        verify_timeout_s: crate::canon::get(value, "verify_timeout_s").and_then(crate::canon::as_f64).filter(|s| *s >= 1.0).map(|s| s.round() as u64),
+        telemetry: crate::canon::get(value, "telemetry")
+            .and_then(crate::canon::as_bool)
+            .unwrap_or(false),
+        verify_timeout_s: crate::canon::get(value, "verify_timeout_s")
+            .and_then(crate::canon::as_f64)
+            .filter(|s| *s >= 1.0)
+            .map(|s| s.round() as u64),
     }
 }
 
 fn string_field(value: &Value, key: &str) -> Option<String> {
-    crate::canon::get(value, key).and_then(crate::canon::as_str).map(|s| s.to_string())
+    crate::canon::get(value, key)
+        .and_then(crate::canon::as_str)
+        .map(|s| s.to_string())
 }
 
 fn string_list(value: &Value, key: &str) -> Vec<String> {
     crate::canon::get(value, key)
         .and_then(crate::canon::as_array)
-        .map(|items| items.iter().filter_map(crate::canon::as_str).map(|s| s.to_string()).collect())
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(crate::canon::as_str)
+                .map(|s| s.to_string())
+                .collect()
+        })
         .unwrap_or_default()
 }
 
@@ -66,7 +79,13 @@ fn cmd_field(value: &Value, key: &str) -> Option<Vec<String>> {
     let item = crate::canon::get(value, key)?;
     match item {
         Value::String(text) => Some(split_cmd(text)),
-        Value::Array(items) => Some(items.iter().filter_map(crate::canon::as_str).map(|s| s.to_string()).collect()),
+        Value::Array(items) => Some(
+            items
+                .iter()
+                .filter_map(crate::canon::as_str)
+                .map(|s| s.to_string())
+                .collect(),
+        ),
         _ => None,
     }
 }
@@ -88,7 +107,9 @@ fn load_pyproject(path: &Path) -> Option<ProjectConfig> {
             }
             continue;
         }
-        let Some((key, raw)) = line.split_once('=') else { continue };
+        let Some((key, raw)) = line.split_once('=') else {
+            continue;
+        };
         let key = key.trim();
         let raw = raw.trim();
         match key {
@@ -96,7 +117,13 @@ fn load_pyproject(path: &Path) -> Option<ProjectConfig> {
             "default_scope" => cfg.default_scope = parse_string(raw),
             "max_files" => cfg.max_files = raw.parse().ok(),
             "telemetry" => cfg.telemetry = raw == "true",
-            "verify_timeout_s" => cfg.verify_timeout_s = raw.parse::<f64>().ok().filter(|s| *s >= 1.0).map(|s| s.round() as u64),
+            "verify_timeout_s" => {
+                cfg.verify_timeout_s = raw
+                    .parse::<f64>()
+                    .ok()
+                    .filter(|s| *s >= 1.0)
+                    .map(|s| s.round() as u64)
+            }
             "focus_keywords" => cfg.focus_keywords = parse_string_array(raw),
             "focus_globs" => cfg.focus_globs = parse_string_array(raw),
             "test_cmd" => {
@@ -162,7 +189,11 @@ fn parse_string_array(raw: &str) -> Vec<String> {
     out
 }
 
-pub fn merge_keywords(goal: std::collections::BTreeSet<String>, extra: &[String], cfg: &ProjectConfig) -> std::collections::BTreeSet<String> {
+pub fn merge_keywords(
+    goal: std::collections::BTreeSet<String>,
+    extra: &[String],
+    cfg: &ProjectConfig,
+) -> std::collections::BTreeSet<String> {
     let mut out = goal;
     for word in extra.iter().chain(cfg.focus_keywords.iter()) {
         if word.len() > 2 {
@@ -171,4 +202,3 @@ pub fn merge_keywords(goal: std::collections::BTreeSet<String>, extra: &[String]
     }
     out
 }
-
