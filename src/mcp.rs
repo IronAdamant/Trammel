@@ -65,7 +65,9 @@ pub fn serve(store: Option<PathBuf>) -> Result<(), String> {
         let message = match json::parse(line.trim()) {
             Ok(value) => value,
             Err(_) => {
-                reply_err(None, -32700, "parse error");
+                if !reply_err(None, -32700, "parse error") {
+                    break;
+                }
                 continue;
             }
         };
@@ -81,12 +83,12 @@ pub fn serve(store: Option<PathBuf>) -> Result<(), String> {
             .unwrap_or(Value::Object(vec![]));
         // An agent may edit the agent-tools block mid-session. Re-read it when
         // it changed and tell the client before answering.
-        if live.refresh(surface_all) {
-            notify("notifications/tools/list_changed");
+        if live.refresh(surface_all) && !notify("notifications/tools/list_changed") {
+            break;
         }
         let switches = &live.switches;
         let view = crate::present::View::from_env(switches);
-        match method {
+        let ok = match method {
             "initialize" => reply(id, initialize(&params, switches, &view)),
             "server/discover" => reply(id, discover(&surface, switches, &view)),
             "tools/list" => reply(
@@ -99,11 +101,12 @@ pub fn serve(store: Option<PathBuf>) -> Result<(), String> {
             "tools/call" if runs_long(&params) => {
                 let (switches, store) = (switches.clone(), store.clone());
                 calls.push(std::thread::spawn(move || {
-                    reply(
+                    let _ = reply(
                         id,
                         tool_call(&params, store.as_deref(), telemetry, &switches, &view),
-                    )
+                    );
                 }));
+                true
             }
             "tools/call" => reply(
                 id,
@@ -111,6 +114,9 @@ pub fn serve(store: Option<PathBuf>) -> Result<(), String> {
             ),
             "ping" => reply(id, Value::Object(vec![])),
             _ => reply_err(id, -32601, "method not found"),
+        };
+        if !ok {
+            break;
         }
     }
     shut_down(calls);
@@ -264,13 +270,21 @@ fn capabilities(_switches: &Switches) -> Value {
     )])
 }
 
-fn notify(method: &str) {
+fn write_line(body: &Value) -> bool {
+    let stdout = io::stdout();
+    let mut out = stdout.lock();
+    if writeln!(out, "{}", stable(body)).is_err() {
+        return false;
+    }
+    out.flush().is_ok()
+}
+
+fn notify(method: &str) -> bool {
     let body = crate::canon::obj(vec![
         ("jsonrpc", Value::string("2.0")),
         ("method", Value::string(method)),
     ]);
-    println!("{}", stable(&body));
-    let _ = io::stdout().flush();
+    write_line(&body)
 }
 
 fn discover(surface: &str, switches: &Switches, view: &crate::present::View) -> Value {
@@ -422,18 +436,17 @@ pub fn content(value: Value, is_error: bool) -> Value {
     ])
 }
 
-fn reply(id: Option<Value>, result: Value) {
+fn reply(id: Option<Value>, result: Value) -> bool {
     let id = id.unwrap_or(Value::Null);
     let body = crate::canon::obj(vec![
         ("jsonrpc", Value::string("2.0")),
         ("id", id),
         ("result", result),
     ]);
-    println!("{}", stable(&body));
-    let _ = io::stdout().flush();
+    write_line(&body)
 }
 
-fn reply_err(id: Option<Value>, code: i64, message: &str) {
+fn reply_err(id: Option<Value>, code: i64, message: &str) -> bool {
     let body = crate::canon::obj(vec![
         ("jsonrpc", Value::string("2.0")),
         ("id", id.unwrap_or(Value::Null)),
@@ -445,8 +458,7 @@ fn reply_err(id: Option<Value>, code: i64, message: &str) {
             ]),
         ),
     ]);
-    println!("{}", stable(&body));
-    let _ = io::stdout().flush();
+    write_line(&body)
 }
 
 pub fn removed_preview(name: &str) -> Failure {

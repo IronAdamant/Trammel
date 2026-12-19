@@ -100,14 +100,45 @@ pub fn worktree_state(root: &Path) -> WorktreeState {
     }
 }
 
+/// Resolve the longest existing ancestor of `path` via `canonicalize`, then
+/// re-attach any trailing non-existent components.
+fn soft_canonicalize(path: &Path) -> PathBuf {
+    if let Ok(c) = std::fs::canonicalize(path) {
+        return c;
+    }
+    let mut head = path.to_path_buf();
+    let mut tail: Vec<std::ffi::OsString> = Vec::new();
+    while let (Some(parent), Some(name)) = (head.parent(), head.file_name()) {
+        tail.push(name.to_os_string());
+        head = parent.to_path_buf();
+        if let Ok(mut found) = std::fs::canonicalize(&head) {
+            for part in tail.iter().rev() {
+                found.push(part);
+            }
+            return found;
+        }
+    }
+    path.to_path_buf()
+}
+
 /// When a store directory sits inside a git worktree (e.g. `<root>/.trammel`),
 /// add it to the repository's local `info/exclude` (shared across linked
 /// worktrees) so auto-creating the store leaves `git status` clean.
 pub fn ensure_store_excluded(root: &Path, store_path: &Path) {
-    let Ok(rel) = store_path.strip_prefix(root) else {
-        return;
+    let rel_buf = match store_path.strip_prefix(root) {
+        Ok(r) => r.to_path_buf(),
+        Err(_) => {
+            let real_root = soft_canonicalize(root);
+            let real_store = soft_canonicalize(store_path);
+            let Ok(r) = real_store.strip_prefix(&real_root) else {
+                return;
+            };
+            r.to_path_buf()
+        }
     };
-    let rel = crate::walk::to_slash(rel).trim_matches('/').to_string();
+    let rel = crate::walk::to_slash(&rel_buf)
+        .trim_matches('/')
+        .to_string();
     if rel.is_empty() {
         return;
     }
