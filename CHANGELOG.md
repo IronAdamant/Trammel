@@ -2,6 +2,16 @@
 
 Older Python releases (3.x and before) are frozen and unsupported and are not part of this repository. Notes below 4.0.0 describe that package. Its release notes are also in [docs/PYTHON_CHANGELOG.md](docs/PYTHON_CHANGELOG.md) and `LLM_Development.md`.
 
+## Unreleased - 2026-12-26
+
+### Added
+- **Schema v2 `host_oracle` Receipts & `spec_lock_verify` (`src/spec_lock.rs`, `src/trust_exec.rs`, `src/receipts.rs`):** Added Schema v2 host-oracle provenance fields (`tool`, `passed`, `schema_version`, `git_tree`, `host_checks`), verified `.sigillum/spec-lock.manifest` (`# repo-id:`, `sha256-c1` file hashes, and detached Ed25519 `.sig`) cleanly inside non-git scratch workspaces against the real source `project_root`, and adopted shared standalone conventions (`project_root`, 5-state `health`, compact MCP).
+- **Embedded `Velum v0.3.6` subset (`src/velum/`, 21 files, `stamp=33fffde4...`):** Verified verbatim via `velum embed-check src/velum` and `tests/velum_copy.rs`.
+
+### Security & Hardening (QA Passes #1/#2, Combined Suites #1/#2, Meta-Reviews #1/#2)
+- **Trusted Execution & Windows CRLF (`src/trust_exec.rs`, `src/git_meta.rs`, `src/gitref.rs`):** Resolved `sigillum` strictly from sibling `current_exe().parent()` / canonical OS-home `~/.cargo/bin` and `ssh-keygen` from trusted OS paths (`<System32>\OpenSSH\ssh-keygen.exe` / root-owned Unix); scrubbed `GIT_*` env case-insensitively and added pure-Rust local-first Windows `core.autocrlf` (UTF-8 BOM, bare booleans, main-worktree `worktreeConfig`).
+- **MCP Framing & Modularity (`src/mcp_frame.rs`, `src/mcp.rs`):** Preserves primitive top-level `"id"` on oversized `>4 MiB` lines (`-32600`), rejects non-primitive `id` (`{"obj":1}`, arrays, booleans) with `-32600` + `"id": null`, and splits new integration tests strictly `<500` executable LOC (`252` tests).
+
 ## 4.8.0 - 2026-12-18
 
 - **Embedded Velum `crypto.rs` subset (`src/velum/`).** Replaced the local SHA-256 implementation in `src/hash.rs` with the verbatim embedded Velum core `src/velum/crypto.rs` (keeping `src/hash.rs` wrappers and MD5 intact), pinned in `tests/velum_copy.rs` and verified with `velum embed-check`. Removed `src/hash.rs` from `scripts/syntax_core_manifest.txt` (12 parser core files remain).
