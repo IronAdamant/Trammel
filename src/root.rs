@@ -49,6 +49,10 @@ pub fn validate_store_override(path: &Path) -> Result<(), Failure> {
         if anc.as_os_str().is_empty() || anc.parent().is_none() {
             continue;
         }
+        #[cfg(target_os = "macos")]
+        if matches!(anc.to_str(), Some("/tmp" | "/var" | "/etc")) {
+            continue;
+        }
         if let Ok(meta) = std::fs::symlink_metadata(anc) {
             if crate::snapshot::is_symlink_or_reparse(&meta) {
                 return Err(Failure::new(
