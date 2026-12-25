@@ -767,3 +767,32 @@ fn a_background_verify_answers_at_once_and_job_status_returns_the_result() {
     trammel::workspace::forget(&dir);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn broken_stdout_pipe_exits_cleanly_without_panic() {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_trammel-mcp"))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn trammel-mcp");
+    // Close the read end of stdout before sending a request so writing the
+    // response hits BrokenPipe.
+    drop(child.stdout.take());
+    {
+        let mut stdin = child.stdin.take().unwrap();
+        let _ = writeln!(stdin, r#"{{"jsonrpc":"2.0","id":1,"method":"tools/list"}}"#);
+        let _ = stdin.flush();
+    }
+    let output = child.wait_with_output().expect("wait trammel-mcp");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success(),
+        "expected exit 0 on broken stdout pipe, got {:?}, stderr: {stderr}",
+        output.status
+    );
+    assert!(
+        !stderr.contains("panicked"),
+        "unexpected panic on broken stdout pipe: {stderr}"
+    );
+}
