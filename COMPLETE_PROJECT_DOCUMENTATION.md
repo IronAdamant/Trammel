@@ -1,6 +1,6 @@
 # Trammel: project documentation index
 
-**Updated:** 2026-12-17
+**Updated:** 2026-12-25
 **Version:** 4.7.0 (Rust binary and npm; Cargo.toml is the source).
 **Purpose:** Dependency-aware planning, isolated verification, and recipe memory for coding agents. One std-only crate. Two binaries. 39 MCP tools, 16 primary. Store is `.trammel/`.
 
@@ -180,16 +180,22 @@ The Python package and its tooling left this repository in 4.0.0. Nothing here b
 | `src/benchstat.rs` | Median-interval regression rule |
 | `src/bin/trammel_mcp.rs` | trammel-mcp binary |
 | `src/canon.rs` | Stable JSON helpers |
-| `src/cli.rs` | Argv parser shared by both binaries |
+| `src/cli.rs` | Argv parser shared by both binaries (including `ready`, `commit-verify`, `--project-root`, `--allow-home-root`) |
+| `src/commit_gate.rs` | Idea 1.12 Phase 1 commit verification helpers (staged-set parity, zero-exemption `velum::privacy` secret scan, `git diff --cached --check`, direct `git verify-commit HEAD`, index/message preservation on signing failure) |
+| `src/compact_io.rs` | Shared Standalone Conventions: `velum::root` `$HOME`/root refusal and `velum::compact` compact-by-default MCP shaping (`verbose: true`) |
 | `src/config.rs` | .trammel.json and [tool.trammel] in a project pyproject.toml |
 | `src/contract.rs` | Success and failure envelope |
 | `src/doctor.rs` | Local health report, no network |
 | `src/export.rs` | trammel.plan JSON |
+| `src/git_meta.rs` | Pure-Rust `Sigillum`-compatible `repo_identity` (`git-root:`/`git-unborn:`/`dir:`) and Windows `core.autocrlf` local-first config lookup with UTF-8 BOM, bare boolean, and main-worktree `extensions.worktreeConfig` support (`C2-E2E-1`, `C2-E2E-2`, `MR2-S-15`) |
+| `src/gitref.rs` | Trusted OS `git` command wrapper (`--no-optional-locks`, `core.fsmonitor=false`, pure-Rust Windows `core.autocrlf`) and clean commit checkout |
 | `src/goal.rs` | Goal text fingerprints and hints |
 | `src/harness.rs` | Isolated verify: copy, preflight, test command |
 | `src/hash.rs` | SHA-256 (delegated to `src/velum/crypto.rs`) and MD5 |
-| `src/velum/mod.rs` | Subset module root for embedded Velum core (`crypto`) |
-| `src/velum/crypto.rs` | Verbatim embedded Velum `crypto.rs` (SHA-256, hex) |
+| `src/host_oracle.rs` | Idea 1.8 Law G7 Schema v2 `host_oracle` ground-truth receipts (`role == "receipt"`, fail-closed host checks) |
+| `src/spec_lock.rs` | Idea 1.1 optional Spec-Lock verification gate inside `verify_step`/`verify_fix` (`# repo-id:` validated against `project_root`, trusted `.sig` verify + `sha256-c1` file verification in `ws_tree`) |
+| `src/velum/mod.rs` | Subset module root for embedded Velum v0.3.4 core (`compact`, `crypto`, `health`, `json`, `json_parse`, `privacy*`, `root`, `stamp`, `unicode*`) |
+| `src/velum/*.rs` | 20 verbatim embedded Velum v0.3.4 core modules pinned by `tests/velum_copy.rs` and verified via `velum embed-check src/velum` |
 | `src/implicit.rs` | Naming, shared-state, and co-occurrence edges |
 | `src/json.rs` | Std-only JSON parser |
 | `src/lang/analyze.rs` | Language detection and project analysis |
@@ -219,6 +225,7 @@ The Python package and its tooling left this repository in 4.0.0. Nothing here b
 | `src/verify_fix_checks.rs` | Base build-error detection and phase helpers for `verify_fix` |
 | `src/main.rs` | trammel binary |
 | `src/mcp.rs` | Stdio MCP server |
+| `src/mcp_frame.rs` | Bounded MCP line framing, oversized-line primitive `id` extraction (`C2-CB-1`), and JSON-RPC 2.0 `id` validation (`C2-CB-7`) |
 | `src/migrate.rs` | Read-only import of trammel.db |
 | `src/planner.rs` | Decompose, explore, plan_and_execute |
 | `src/root.rs` | Project root and store path |
@@ -234,6 +241,7 @@ The Python package and its tooling left this repository in 4.0.0. Nothing here b
 | `src/syntax/query.rs` | Syntax queries |
 | `src/tools.rs` | One dispatch for CLI tools and MCP tools |
 | `src/topo.rs` | Topological sort |
+| `src/trust_exec.rs` | Trusted OS binary resolution (`sigillum` sibling/`~/.cargo/bin`, OS `ssh-keygen` via `GetSystemDirectoryW`) and detached Spec-Lock `.sig` verification (`C2-E2E-2`) |
 | `src/walk.rs` | File walk and ignore rules |
 | `tests/archetypes/facade_service/pyproject.toml` | Sample project used by the Rust decompose golden. Not the product. |
 | `tests/archetypes/facade_service/src/coordinator.py` | Sample project used by the Rust decompose golden. Not the product. |
@@ -304,7 +312,17 @@ The Python package and its tooling left this repository in 4.0.0. Nothing here b
 | `tests/rollback.rs` | Safe byte-snapshot rollback tests (dirty files, untracked files, staged index, single-use snapshots, no git working-tree writes) |
 | `tests/round6_verify.rs` | Skipped test handling, non-runner output, `verify_fix` base build-error rejection, zero-setup linked-worktree verify with `verified_line`, stagnation halt, plain words |
 | `tests/section2_evolution.rs` | End-to-end tests for capsules/rollback, seam defects, `verify_fix`, test counts, `tool_ledger`, trajectories, read-side non-creation, git locks, and doc parity |
-| `tests/velum_copy.rs` | Verifies verbatim `src/velum/crypto.rs` against its pinned Velum SHA-256 digest |
+| `tests/v03_host_oracle.rs` | Integration tests for Idea 1.8 Law G7 host-oracle receipts, Idea 1.1 spec-lock verify, and Idea 1.11 seam handoff coordinates |
+| `tests/v03_host_oracle_qa_regressions.rs` | Pass #1 QA regressions (`T3`, `T4`): workspace symlink/junction confinement and live `host_oracle` probe cache bypass |
+| `tests/v03_commit_conventions.rs` | Integration tests for Idea 1.12 Phase 1 commit verification, pre-rollback user-hunk safety, and the 4 Shared Standalone Conventions |
+| `tests/v03_commit_qa_regressions.rs` | Pass #1 QA regressions (`T1`, `T2`, `T5`–`T9`): `.git`/`.trammel` confinement, `commit_phase1` failure handling, MCP invalid UTF-8 / non-object args, corrupt store protection, and CLI root validation |
+| `tests/mr2_regressions.rs` | Meta-Review #2 (`MR2-S-15`) regression tests: UTF-8 BOM, bare boolean `autocrlf`, and main-worktree `extensions.worktreeConfig` `config.worktree` lookup |
+| `tests/mr1_regressions.rs` | Meta-Adversarial Review #1 (`MR1-5`, `MR1-8`, `MR1-20`) regression tests: deep JSON depth cap, `trammel-mcp` CLI flags, loopback obfuscations, and `.sigillum` write forbiddance |
+| `tests/p2_security_regressions.rs` | Pass #2 QA security & confinement regression tests (`T-P2-1`..`T-P2-3`, `T-P2-7`..`T-P2-11`): workspace junction safety, drive-relative edit refusal, CLI `--export`/MCP `store` confinement, git env stripping, DOS devices, large hook pipe drain, loopback bypasses, and `walk_sources` junctions |
+| `tests/p2_runtime_regressions.rs` | Pass #2 QA runtime, encoding, gate & protocol regression tests (`T-P2-4`..`T-P2-6`, `T-P2-12`..`T-P2-15`): RFC 8259 surrogate pairs & emoji round-trip, commit_phase1 skip on failed verify, `verify_fix` host_oracle/spec_lock gates, Go/C/C++/C# UTF-8 char boundaries, schema-corrupt store & corrupt journal refusal, negative limit clamps, `trammel mcp` unknown flags, and MCP non-object JSON `-32600` |
+| `tests/c1_regressions.rs` | Combined Suite #1 regression tests (`C1-E2E-3`, `C1-RT-4`): Schema v2 `verify_step`/`verify_fix` host-oracle receipt compatibility (`tool`, `passed`, `schema_version`, `git_tree`, `host_checks`) and case-insensitive `GIT_*` env scrubbing + `-c core.fsmonitor=false` + trusted OS `git.exe` resolution |
+| `tests/c2_regressions.rs` | Combined Suite #2 regression tests (`C2-E2E-2`, `C2-CB-1`, `C2-CB-7`, `C2-E2E-1`): scratch-workspace Spec-Lock `# repo-id:` + `.sig` + trusted `sigillum` verification, oversized MCP line `id` extraction and non-primitive `id` `-32600` rejection, and pure-Rust local-first Windows `core.autocrlf` lookup |
+| `tests/velum_copy.rs` | Verifies verbatim 20-module Velum v0.3.4 `src/velum/` subset against pinned SHA-256 digests |
 | `schemas/record_attempt.schema.json` | Result schema for record_attempt |
 | `schemas/rollback_step.schema.json` | Result schema for rollback_step |
 | `schemas/emit_seam_defect.schema.json` | Result schema for emit_seam_defect |

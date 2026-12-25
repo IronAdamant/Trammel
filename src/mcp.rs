@@ -5,8 +5,11 @@ use crate::canon::stable;
 use crate::contract::{self, Failure};
 use crate::groups::{self, Switches};
 use crate::json::{self, Value};
+use crate::mcp_frame::{
+    extract_primitive_id, is_valid_rpc_id, read_bounded_line, RawLine, MAX_MCP_LINE_BYTES,
+};
 use crate::tools;
-use std::io::{self, BufRead, Write};
+use std::io::{self, Write};
 use std::path::PathBuf;
 use std::time::SystemTime;
 
@@ -26,7 +29,6 @@ pub(crate) const INSTRUCTIONS: &str = "Trammel answers two questions. Does this 
 pub fn serve(store: Option<PathBuf>) -> Result<(), String> {
     let stdin = io::stdin();
     let mut reader = stdin.lock();
-    let mut line = String::new();
     let surface = std::env::var("TRAMMEL_MCP_SURFACE").unwrap_or_else(|_| "primary".into());
     let telemetry = std::env::var("TRAMMEL_TELEMETRY").ok().as_deref() == Some("1");
     let surface_all = surface == "all" || surface == "full";
@@ -47,18 +49,26 @@ pub fn serve(store: Option<PathBuf>) -> Result<(), String> {
     // or any other call. Replies are whole lines on a locked stdout.
     let mut calls: Vec<std::thread::JoinHandle<()>> = Vec::new();
     loop {
-        line.clear();
         calls.retain(|call| !call.is_finished());
-        let n = match reader.read_line(&mut line) {
-            Ok(n) => n,
+        let line = match read_bounded_line(&mut reader, MAX_MCP_LINE_BYTES) {
+            Ok(RawLine::Eof) => break,
+            Ok(RawLine::TooLong(prefix)) => {
+                let id = extract_primitive_id(&prefix);
+                reply_err(id, -32600, "request line exceeds maximum size");
+                continue;
+            }
+            Ok(RawLine::Bytes(raw)) => match String::from_utf8(raw) {
+                Ok(text) => text,
+                Err(_) => {
+                    reply_err(None, -32700, "parse error: invalid UTF-8");
+                    continue;
+                }
+            },
             Err(err) => {
                 shut_down(calls);
                 return Err(err.to_string());
             }
         };
-        if n == 0 {
-            break;
-        }
         if line.trim().is_empty() {
             continue;
         }
@@ -69,7 +79,21 @@ pub fn serve(store: Option<PathBuf>) -> Result<(), String> {
                 continue;
             }
         };
+        if !matches!(message, Value::Object(_)) {
+            reply_err(None, -32600, "invalid request: expected JSON object");
+            continue;
+        }
         let id = crate::canon::get(&message, "id").cloned();
+        if let Some(ref val) = id {
+            if !is_valid_rpc_id(val) {
+                reply_err(
+                    None,
+                    -32600,
+                    "invalid request: id must be a string, number, or null",
+                );
+                continue;
+            }
+        }
         let method = crate::canon::get(&message, "method")
             .and_then(crate::canon::as_str)
             .unwrap_or("");
@@ -96,25 +120,40 @@ pub fn serve(store: Option<PathBuf>) -> Result<(), String> {
                     Value::Array(catalogue(&surface, switches, &view)),
                 )]),
             ),
-            "tools/call" if runs_long(&params) => {
-                let (switches, store) = (switches.clone(), store.clone());
-                calls.push(std::thread::spawn(move || {
+            "tools/call" => {
+                if let Err(msg) = validate_tool_call_params(&params) {
+                    reply_err(id, -32602, msg);
+                } else if runs_long(&params) {
+                    let (switches, store) = (switches.clone(), store.clone());
+                    calls.push(std::thread::spawn(move || {
+                        reply(
+                            id,
+                            tool_call(&params, store.as_deref(), telemetry, &switches, &view),
+                        )
+                    }));
+                } else {
                     reply(
                         id,
-                        tool_call(&params, store.as_deref(), telemetry, &switches, &view),
-                    )
-                }));
+                        tool_call(&params, store.as_deref(), telemetry, switches, &view),
+                    );
+                }
             }
-            "tools/call" => reply(
-                id,
-                tool_call(&params, store.as_deref(), telemetry, switches, &view),
-            ),
             "ping" => reply(id, Value::Object(vec![])),
             _ => reply_err(id, -32601, "method not found"),
         }
     }
     shut_down(calls);
     Ok(())
+}
+
+fn validate_tool_call_params(params: &Value) -> Result<(), &'static str> {
+    if !matches!(params, Value::Object(_)) {
+        return Err("invalid params: params must be a JSON object");
+    }
+    match crate::canon::get(params, "arguments") {
+        None | Some(Value::Object(_) | Value::Null) => Ok(()),
+        Some(_) => Err("invalid params: arguments must be a JSON object"),
+    }
 }
 
 /// Calls that may wait for a test run: they get their own thread, so the
@@ -341,9 +380,15 @@ pub(crate) fn tool_call(
     let name = crate::canon::get(params, "name")
         .and_then(crate::canon::as_str)
         .unwrap_or("");
-    let args = crate::canon::get(params, "arguments")
-        .cloned()
-        .unwrap_or(Value::Object(vec![]));
+    let args = match crate::canon::get(params, "arguments") {
+        None | Some(Value::Null) => Value::Object(vec![]),
+        Some(obj @ Value::Object(_)) => obj.clone(),
+        Some(_) => {
+            let mut v = Failure::new("bad_argument", "arguments must be a JSON object", "").value();
+            view.value(&mut v);
+            return content(v, true);
+        }
+    };
     if let Err(line) = switches.check_call(name) {
         return disabled(&line);
     }
@@ -369,6 +414,7 @@ pub(crate) fn tool_call(
                     );
                 }
             }
+            let mut value = crate::compact_io::shape_compact(value, &args);
             view.value(&mut value);
             content(value, false)
         }
@@ -462,35 +508,23 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("trammel-gemini-md-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-
         let mut live = LiveGroups::start(&dir).unwrap();
         assert!(live.switches.listed("add_note", true));
-
-        // Mid-session GEMINI.md creation is picked up.
         std::fs::write(
             dir.join("GEMINI.md"),
             "```agent-tools\ntrammel: disable notes\n```\n",
         )
         .unwrap();
-        assert!(
-            live.refresh(true),
-            "mid-session GEMINI.md should be picked up"
-        );
-        assert!(!live.switches.listed("add_note", true));
-
-        // AGENTS.md overrides GEMINI.md when created later.
+        assert!(live.refresh(true) && !live.switches.listed("add_note", true));
         std::fs::write(
             dir.join("AGENTS.md"),
             "```agent-tools\ntrammel: disable recipes\n```\n",
         )
         .unwrap();
+        assert!(live.refresh(true));
         assert!(
-            live.refresh(true),
-            "AGENTS.md should take precedence over GEMINI.md"
+            live.switches.listed("add_note", true) && !live.switches.listed("get_recipe", true)
         );
-        assert!(live.switches.listed("add_note", true));
-        assert!(!live.switches.listed("get_recipe", true));
-
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -58,12 +58,22 @@ pub struct Tree {
     pub id: String,
     /// Set when the tree is exactly this commit.
     pub commit: Option<String>,
+    /// Exact lowercase 40/64-hex `<commit>^{tree}` OID when verified against a clean commit.
+    pub git_tree: Option<String>,
     /// The commit the working tree is on.
     pub head: Option<String>,
     /// Hash of the uncommitted state, when there is any.
     pub dirty: Option<String>,
     /// For people: "commit 1a2b3c4d5e6f (clean)".
     pub label: String,
+}
+
+/// Resolve the exact 40/64-hex lowercase git tree hash (`<commit>^{tree}`) for `commit`.
+pub fn tree_hash(root: &Path, commit: &str) -> Option<String> {
+    let spec = format!("{commit}^{{tree}}");
+    let raw = git(root, &["rev-parse", "--verify", "-q", &spec])?;
+    let s = String::from_utf8_lossy(&raw).trim().to_ascii_lowercase();
+    ((s.len() == 40 || s.len() == 64) && s.bytes().all(|b| b.is_ascii_hexdigit())).then_some(s)
 }
 
 fn git(root: &Path, args: &[&str]) -> Option<Vec<u8>> {
@@ -86,6 +96,7 @@ pub fn tree(root: &Path, commit: Option<&str>, edits: &[(String, String)]) -> Tr
         Some(id) => Tree {
             id: format!("commit:{id}"),
             commit: Some(id.to_string()),
+            git_tree: tree_hash(root, id),
             head: Some(id.to_string()),
             dirty: None,
             label: format!("commit {}", short(id)),
@@ -100,6 +111,7 @@ pub fn tree(root: &Path, commit: Option<&str>, edits: &[(String, String)]) -> Tr
         tree.id
             .push_str(&format!("+edits:{}", &sha256_hex(text.as_bytes())[..16]));
         tree.commit = None;
+        tree.git_tree = None;
         tree.label
             .push_str(&format!(" with {} edit(s) applied", edits.len()));
     }
@@ -167,6 +179,7 @@ fn working_tree(root: &Path) -> Tree {
         return Tree {
             id: format!("commit:{head}{place}"),
             commit: Some(head.clone()),
+            git_tree: tree_hash(root, &head),
             label: format!("commit {} (clean)", short(&head)),
             head: Some(head),
             dirty: None,
@@ -188,6 +201,7 @@ fn working_tree(root: &Path) -> Tree {
     Tree {
         id: format!("commit:{head}{place}+dirty:{dirty}"),
         commit: None,
+        git_tree: None,
         label: format!("working tree on {} with {changed}", short(&head)),
         head: Some(head),
         dirty: Some(dirty),
@@ -206,6 +220,7 @@ fn files_tree(root: &Path) -> Tree {
     Tree {
         id: format!("files:{id}"),
         commit: None,
+        git_tree: None,
         head: None,
         dirty: Some(id),
         label: "working tree (not a git commit)".into(),
@@ -247,6 +262,30 @@ pub fn key_with_options(tree: &Tree, command: &str, env: &str, strict_skips: boo
         sha256_hex(format!("receipt-v1\0{}\0{command}\0{env}\0strict_skips=1", tree.id).as_bytes())
     } else {
         key(tree, command, env)
+    }
+}
+
+/// Receipt key including optional Law G7 host-oracle / spec-lock salt so
+/// distinct oracle policies never collide in the cache while default runs keep
+/// exact backward-compatible keys.
+pub fn key_with_salt(
+    tree: &Tree,
+    command: &str,
+    env: &str,
+    strict_skips: bool,
+    extra_salt: &str,
+) -> String {
+    if extra_salt.is_empty() {
+        key_with_options(tree, command, env, strict_skips)
+    } else {
+        sha256_hex(
+            format!(
+                "receipt-v2\0{}\0{command}\0{env}\0strict_skips={}\0{extra_salt}",
+                tree.id,
+                u8::from(strict_skips)
+            )
+            .as_bytes(),
+        )
     }
 }
 
@@ -452,6 +491,7 @@ mod tests {
         let tree = Tree {
             id: "commit:abc".into(),
             commit: Some("abc".into()),
+            git_tree: None,
             head: Some("abc".into()),
             dirty: None,
             label: "commit abc".into(),

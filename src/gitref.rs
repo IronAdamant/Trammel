@@ -9,15 +9,159 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-/// Build a `git` command targeting `dir` that never takes optional locks or
-/// prompts on stdin/terminal.
+/// Check that `path` is a regular executable file and not a symlink or Windows reparse point.
+fn is_regular_non_reparse(path: &Path) -> bool {
+    let Ok(meta) = std::fs::symlink_metadata(path) else {
+        return false;
+    };
+    if !meta.is_file() {
+        return false;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+        (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) == 0
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        !meta.file_type().is_symlink() && (meta.permissions().mode() & 0o111) != 0
+    }
+    #[cfg(not(any(windows, unix)))]
+    {
+        !meta.file_type().is_symlink()
+    }
+}
+
+fn is_untrusted_path_dir(entry: &Path, target_dir: &Path) -> bool {
+    if !entry.is_absolute() {
+        return true;
+    }
+    let canon = std::fs::canonicalize(entry).unwrap_or_else(|_| entry.to_path_buf());
+    let temp = std::env::temp_dir();
+    let temp_c = std::fs::canonicalize(&temp).unwrap_or(temp);
+    if canon.starts_with(&temp_c) {
+        return true;
+    }
+    if let Ok(cwd) = std::env::current_dir() {
+        let cwd_c = std::fs::canonicalize(&cwd).unwrap_or(cwd);
+        if canon.starts_with(&cwd_c) {
+            return true;
+        }
+    }
+    let tgt_c = std::fs::canonicalize(target_dir).unwrap_or_else(|_| target_dir.to_path_buf());
+    canon.starts_with(&tgt_c)
+}
+
+/// Resolve the trusted OS `git` executable strictly from fixed system locations
+/// first (never executing `.cmd`/`.bat` shims from `PATH`).
+pub(crate) fn trusted_git_bin(target_dir: &Path) -> PathBuf {
+    #[cfg(windows)]
+    {
+        let drive = std::env::var_os("SystemRoot")
+            .and_then(|v| {
+                let s = v.to_string_lossy();
+                let b = s.as_bytes();
+                (b.len() >= 3
+                    && b[0].is_ascii_alphabetic()
+                    && b[1] == b':'
+                    && matches!(b[2], b'\\' | b'/'))
+                .then(|| s[..2].to_string())
+            })
+            .unwrap_or_else(|| "C:".to_string());
+        let fixed = [
+            format!(r"{drive}\Program Files\Git\cmd\git.exe"),
+            format!(r"{drive}\Program Files\Git\mingw64\bin\git.exe"),
+            format!(r"{drive}\Program Files\Git\bin\git.exe"),
+            format!(r"{drive}\Program Files (x86)\Git\cmd\git.exe"),
+            format!(r"{drive}\Program Files (x86)\Git\bin\git.exe"),
+        ];
+        if let Some(found) = fixed
+            .into_iter()
+            .map(PathBuf::from)
+            .find(|p| is_regular_non_reparse(p))
+        {
+            return found;
+        }
+        if let Some(path_os) = std::env::var_os("PATH") {
+            for entry in std::env::split_paths(&path_os) {
+                if is_untrusted_path_dir(&entry, target_dir) {
+                    continue;
+                }
+                let cand = entry.join("git.exe");
+                if is_regular_non_reparse(&cand) {
+                    return cand;
+                }
+            }
+        }
+        PathBuf::from(format!(r"{drive}\Program Files\Git\cmd\git.exe"))
+    }
+    #[cfg(not(windows))]
+    {
+        const FIXED: &[&str] = &[
+            "/usr/bin/git",
+            "/bin/git",
+            "/usr/local/bin/git",
+            "/opt/homebrew/bin/git",
+            "/run/current-system/sw/bin/git",
+        ];
+        if let Some(found) = FIXED
+            .iter()
+            .map(PathBuf::from)
+            .find(|p| is_regular_non_reparse(p))
+        {
+            return found;
+        }
+        if let Some(path_os) = std::env::var_os("PATH") {
+            for entry in std::env::split_paths(&path_os) {
+                if is_untrusted_path_dir(&entry, target_dir) {
+                    continue;
+                }
+                let cand = entry.join("git");
+                if is_regular_non_reparse(&cand) {
+                    return cand;
+                }
+            }
+        }
+        PathBuf::from("/usr/bin/git")
+    }
+}
+
+const fn null_device() -> &'static str {
+    #[cfg(windows)]
+    {
+        "NUL"
+    }
+    #[cfg(not(windows))]
+    {
+        "/dev/null"
+    }
+}
+
+/// Build a `git` command targeting `dir` using the trusted OS `git` binary
+/// that never takes optional locks, prompts on stdin/terminal, runs fsmonitor
+/// hooks, or inherits any caller `GIT_*` environment variable.
 pub(crate) fn git_cmd(dir: &Path) -> Command {
-    let mut cmd = Command::new(crate::harness::program("git"));
+    let git_bin = trusted_git_bin(dir);
+    let mut cmd = Command::new(&git_bin);
+    for (k, _) in std::env::vars_os() {
+        if k.to_string_lossy().to_ascii_uppercase().starts_with("GIT_") {
+            cmd.env_remove(&k);
+        }
+    }
     cmd.arg("--no-optional-locks")
-        .arg("-C")
+        .args(["-c", "core.fsmonitor=false"]);
+    #[cfg(windows)]
+    if let Some(val) = crate::git_meta::resolve_windows_autocrlf(&git_bin, dir) {
+        cmd.args(["-c", &format!("core.autocrlf={val}")]);
+    }
+    cmd.arg("-C")
         .arg(dir)
         .env("GIT_OPTIONAL_LOCKS", "0")
         .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", null_device())
         .stdin(Stdio::null());
     cmd
 }

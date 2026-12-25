@@ -2,7 +2,25 @@
 //! format already required; parity comparisons drop it.
 
 use crate::canon;
+use crate::contract::Failure;
 use crate::json::Value;
+use std::path::Path;
+
+/// Confine an export destination strictly inside `root` (outside `.git`,
+/// `.trammel`, and `.sigillum`) and write pretty-printed canonical JSON.
+pub fn write_confined_json(root: &Path, raw_path: &str, value: &Value) -> Result<(), Failure> {
+    let dest = crate::compact_io::confine_writable_path_in_root(
+        root,
+        raw_path,
+        &[".git", ".trammel", ".sigillum"],
+    )?;
+    if let Some(parent) = dest.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|e| Failure::new("export", e.to_string(), "Check the path is writable"))?;
+    }
+    std::fs::write(&dest, canon::stable_pretty(value))
+        .map_err(|e| Failure::new("export", e.to_string(), "Check the path is writable"))
+}
 
 pub fn from_plan(plan: &Value) -> Value {
     let steps = canon::get(plan, "steps")

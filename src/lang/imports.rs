@@ -503,11 +503,10 @@ fn go_import_paths(src: &str) -> Vec<String> {
                 out.push(path);
             }
         }
-        rest = if after.is_empty() {
-            ""
-        } else {
-            &after[1.min(after.len())..]
-        };
+        rest = after
+            .chars()
+            .next()
+            .map_or("", |ch| &after[ch.len_utf8()..]);
         if rest.is_empty() {
             break;
         }

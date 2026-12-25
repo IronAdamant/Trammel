@@ -125,6 +125,7 @@ pub(crate) fn build_phase1_edits(
     for raw in test_files {
         let clean = crate::walk::norm_slash(raw);
         let escapes = Path::new(raw).is_absolute()
+            || raw.contains(':')
             || raw.replace('\\', "/").split('/').any(|p| p == "..")
             || clean.is_empty();
         if escapes {
@@ -134,7 +135,12 @@ pub(crate) fn build_phase1_edits(
                 hint: "Pass project-relative paths in test_files".into(),
             });
         }
-        let text = std::fs::read_to_string(root.join(&clean)).map_err(|e| Refusal {
+        let confined = crate::compact_io::confine_path_in_root(root, raw).map_err(|f| Refusal {
+            code: "bad_test_file",
+            message: format!("test_files entry {raw:?} rejected: {}", f.message),
+            hint: "Pass symlink-free project-relative paths in test_files".into(),
+        })?;
+        let text = std::fs::read_to_string(&confined).map_err(|e| Refusal {
             code: "bad_test_file",
             message: format!("could not read test file {clean}: {e}"),
             hint: "Ensure every path in test_files exists in the working tree or pass test_edits"

@@ -35,6 +35,9 @@ pub struct VerifyFixRequest {
     pub full_output: bool,
     pub strict_skips: bool,
     pub cancel: Option<Arc<AtomicBool>>,
+    pub host_oracle: crate::host_oracle::HostOracleSpec,
+    pub spec_lock_verify: bool,
+    pub spec_lock_manifest: Option<String>,
 }
 
 /// Run Phase 1 (`PRE_FIX_RED` on clean `base_ref` + regression test) then
@@ -215,22 +218,28 @@ pub fn run(req: &VerifyFixRequest) -> Result<Value, Refusal> {
         full_output: req.full_output,
         strict_skips: req.strict_skips,
         cancel: req.cancel.clone(),
+        host_oracle: req.host_oracle.clone(),
+        spec_lock_verify: req.spec_lock_verify,
+        spec_lock_manifest: req.spec_lock_manifest.clone(),
         ..VerifyRequest::new(req.root.clone(), req.test_cmd.clone(), req.timeout)
     };
     let phase2 = harness::verify(&phase2_req);
     let p2_ok = flag(&phase2, "success");
     let p2_cancelled = flag(&phase2, "cancelled");
     let p2_timed_out = flag(&phase2, "timed_out");
+    let p2_host_failed = flag(&phase2, "host_oracle_failed");
+    let p2_spec_failed =
+        canon::get(&phase2, "spec_lock_verified").and_then(canon::as_bool) == Some(false);
     let p2_state = if p2_ok {
         "POST_FIX_GREEN"
+    } else if p2_host_failed {
+        "HOST_ORACLE_FAILED"
+    } else if p2_spec_failed {
+        "SPEC_LOCK_FAILED"
     } else {
         "POST_FIX_RED"
     };
-    let vf_status = if p2_ok {
-        "CAUSAL_VERIFIED"
-    } else {
-        "POST_FIX_RED"
-    };
+    let vf_status = if p2_ok { "CAUSAL_VERIFIED" } else { p2_state };
     let elapsed_s = canon::py_round(started.elapsed().as_secs_f64(), 1);
 
     let failed_n = if p1_failed_count > 0 {
@@ -265,6 +274,21 @@ pub fn run(req: &VerifyFixRequest) -> Result<Value, Refusal> {
         ),
         LedgerEntry::new(format!("{cmd_label} [post_fix]"), p2_status, p2_ev),
     ];
+
+    let mut ledger_rows = match ledger::to_value(&ledger_entries) {
+        Value::Array(rows) => rows,
+        _ => Vec::new(),
+    };
+    if let Some(Value::Array(p2_rows)) = canon::get(&phase2, "tool_ledger") {
+        for row in p2_rows {
+            if matches!(
+                canon::get(row, "command").and_then(canon::as_str),
+                Some("host_oracle" | "sigillum_spec_lock")
+            ) {
+                ledger_rows.push(row.clone());
+            }
+        }
+    }
 
     let mut out = canon::obj(vec![
         ("success", Value::Bool(p2_ok)),
@@ -318,7 +342,7 @@ pub fn run(req: &VerifyFixRequest) -> Result<Value, Refusal> {
         ),
         ("pre_fix_phase", phase_summary("PRE_FIX_RED", &phase1)),
         ("post_fix_phase", phase_summary(p2_state, &phase2)),
-        ("tool_ledger", ledger::to_value(&ledger_entries)),
+        ("tool_ledger", Value::Array(ledger_rows)),
     ]);
     for key in [
         "test_counts",
@@ -330,6 +354,13 @@ pub fn run(req: &VerifyFixRequest) -> Result<Value, Refusal> {
         "failed_tests_more",
         "test_count_error",
         "worktree_warning",
+        "receipt_kind",
+        "host_checks",
+        "guest_summary_trusted_alone",
+        "host_oracle_failed",
+        "host_oracle_reasons",
+        "spec_lock_verified",
+        "spec_lock",
     ] {
         if let Some(val) = canon::get(&phase2, key) {
             canon::insert(&mut out, key, val.clone());

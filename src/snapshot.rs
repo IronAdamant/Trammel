@@ -12,8 +12,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-pub use crate::snapshot_git::{git_head_files, IndexEntry};
-pub use crate::snapshot_rollback::apply_rollback;
+pub use crate::snapshot_git::{git_head_blob_sha256, git_head_files, IndexEntry};
+pub use crate::snapshot_rollback::{apply_rollback, apply_rollback_with_options, RollbackOptions};
 
 /// Snapshot metadata for one declared path at the start of an attempt.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -24,6 +24,7 @@ pub struct SnapshotEntry {
     pub copy: Option<String>,
     pub mode: Option<u32>,
     pub index: Option<IndexEntry>,
+    pub dirty_vs_head: bool,
 }
 
 /// Full start snapshot captured by `record_attempt` (`phase: "start"`).
@@ -49,6 +50,8 @@ pub struct RollbackOutcome {
     pub preserved_pre_existing: Vec<String>,
     pub index_restored: Vec<String>,
     pub left_alone: Vec<(String, String)>,
+    pub user_hunks_preserved: Vec<String>,
+    pub user_hunk_conflicts: Vec<(String, String)>,
 }
 
 /// Validate a project-relative path staying strictly inside `project_root`.
@@ -70,10 +73,11 @@ pub fn validate_rel_path(raw: &str) -> Result<String, String> {
         seg == ".."
             || seg.eq_ignore_ascii_case(".git")
             || seg.eq_ignore_ascii_case(".trammel")
+            || crate::compact_io::is_reserved_dos_device_component(seg)
             || (cfg!(windows) && ((seg != "." && seg.ends_with('.')) || seg.ends_with(' ')))
     }) {
         return Err(format!(
-            "path {raw:?} must stay inside project_root and never target .git or .trammel"
+            "path {raw:?} must stay inside project_root and never target .git, .trammel, or reserved DOS devices"
         ));
     }
     let clean = crate::walk::norm_slash(&slash);
@@ -186,6 +190,7 @@ pub fn take_start_snapshot(
                 copy: None,
                 mode: None,
                 index,
+                dirty_vs_head: in_head.contains(rel),
             },
             Err(err) => {
                 return Err(Failure::new(
@@ -201,6 +206,7 @@ pub fn take_start_snapshot(
                 copy: None,
                 mode: None,
                 index,
+                dirty_vs_head: false,
             },
             Ok(meta) if meta.is_dir() => SnapshotEntry {
                 path: rel.clone(),
@@ -209,6 +215,7 @@ pub fn take_start_snapshot(
                 copy: None,
                 mode: None,
                 index,
+                dirty_vs_head: false,
             },
             Ok(meta) => {
                 let bytes = fs::read(&abs).map_err(|e| {
@@ -219,6 +226,9 @@ pub fn take_start_snapshot(
                     )
                 })?;
                 let hash = sha256_hex(&bytes);
+                let dirty_vs_head = in_git
+                    && in_head.contains(rel)
+                    && git_head_blob_sha256(root, rel).as_deref() != Some(hash.as_str());
                 fs::create_dir_all(&snapshots_dir).map_err(|e| {
                     Failure::new(
                         "snapshot_write",
@@ -246,6 +256,7 @@ pub fn take_start_snapshot(
                     copy: Some(copy_name),
                     mode,
                     index,
+                    dirty_vs_head,
                 }
             }
         };
@@ -300,6 +311,9 @@ pub fn entries_to_value(entries: &[SnapshotEntry]) -> Value {
                     fields.push(("index_oid", Value::string(idx.oid.clone())));
                     fields.push(("index_stage", Value::string(idx.stage.clone())));
                 }
+                if e.dirty_vs_head {
+                    fields.push(("dirty_vs_head", Value::Bool(true)));
+                }
                 canon::obj(fields)
             })
             .collect(),
@@ -346,6 +360,9 @@ pub fn entries_from_value(row: &Value) -> Vec<SnapshotEntry> {
                     .and_then(canon::as_i64)
                     .and_then(|m| u32::try_from(m).ok()),
                 index,
+                dirty_vs_head: canon::get(item, "dirty_vs_head")
+                    .and_then(canon::as_bool)
+                    .unwrap_or(false),
             })
         })
         .collect()

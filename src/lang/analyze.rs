@@ -344,12 +344,19 @@ pub fn estimate(root: &Path, language: &str) -> usize {
             continue;
         };
         for entry in entries.flatten() {
+            let path = entry.path();
             let name = entry.file_name().to_string_lossy().into_owned();
-            if entry.path().is_dir() {
+            let Ok(meta) = fs::symlink_metadata(&path) else {
+                continue;
+            };
+            if crate::snapshot::is_symlink_or_reparse(&meta) {
+                continue;
+            }
+            if meta.is_dir() {
                 if !is_ignored_dir(&name) {
-                    stack.push(entry.path());
+                    stack.push(path);
                 }
-            } else if exts.iter().any(|ext| name.ends_with(ext)) {
+            } else if meta.is_file() && exts.iter().any(|ext| name.ends_with(ext)) {
                 count += 1;
             }
         }

@@ -18,6 +18,90 @@ Older Python releases are frozen and unsupported and are not part of this reposi
 
 ---
 
+## 4.8.0+: Meta-Review #2 Remediation (`MR2-S-15`, `MR2-S-17`)
+
+**Date:** 2026-12-25
+
+- **`MR2-S-15` (`src/git_meta.rs`):** Stripped leading UTF-8 BOM (`'\u{FEFF}'`), supported bare boolean `autocrlf` keys under `[core]`, and checked main-worktree `<git_dir>/config.worktree` when `extensions.worktreeConfig` is enabled (including bare `worktreeConfig`).
+- **`MR2-S-17`:** Split `tests/v03_commit_conventions.rs` and `tests/v03_host_oracle.rs` cleanly with `tests/v03_commit_qa_regressions.rs` and `tests/v03_host_oracle_qa_regressions.rs` (all `<500` exec LOC, 0 test loss), added `tests/mr2_regressions.rs`, and updated `COMPLETE_PROJECT_DOCUMENTATION.md`.
+
+---
+
+## 4.8.0+: Combined Suite #2 Remediation (`C2-E2E-2`, `C2-CB-1`, `C2-CB-7`, `C2-E2E-1`)
+
+**Date:** 2026-12-25
+
+- **`C2-E2E-2` (`src/trust_exec.rs`, `src/git_meta.rs`, `src/spec_lock.rs`):** Removed bare `PATH` `sigillum` execution; resolved `sigillum` strictly from sibling `current_exe().parent()` / canonical OS-home `~/.cargo/bin` (`.exe` only on Windows, rejecting symlinks/reparse points) and `ssh-keygen` strictly from trusted OS locations (`GetSystemDirectoryW` -> `<System32>\OpenSSH\ssh-keygen.exe` on Windows; root-owned non-symlink non-writable `/usr/bin/ssh-keygen` or `/bin/ssh-keygen` on Unix). Fixed `spec_lock_verify: true` inside Trammel's non-git scratch workspace (`ws_tree`) to validate `# repo-id:` from `.sigillum/spec-lock.manifest` against `project_root`'s `git-root:` / `git-unborn:` / `dir:` identity (matching `Sigillum/src/spec_lock_repo.rs` byte-for-byte), verify detached `.sig` signatures via trusted `sigillum`/`ssh-keygen` when present, and verify every locked path's `sha256-c1` hash against `ws_tree` (so real `sigillum spec-lock init` repos and linked worktrees pass `verify_step`/`verify_fix` cleanly while tampered locked files and cross-repo `# repo-id:` replays fail closed).
+- **`C2-CB-1` & `C2-CB-7` (`src/mcp_frame.rs`, `src/mcp.rs`):** Retained an `8 KiB` line prefix while draining oversized (`>4 MiB`) MCP JSON-RPC lines, extracting any primitive top-level `"id"` (string or finite number, never nested/object/array/bool) to echo in the `-32600` error reply (preventing cross-seam hangs in `Mem-Harness`), and rejected non-primitive `id` (`{"obj":1}`, arrays, booleans) on standard requests with `-32600 Invalid Request` + `"id": null`.
+- **`C2-E2E-1` (`src/git_meta.rs`, `src/gitref.rs`, `src/receipts.rs`):** Replaced hardcoded Windows `-c core.autocrlf=true` overrides with pure-Rust `resolve_windows_autocrlf` inside `gitref::git_cmd`, respecting repo-local `.git/config` (and linked worktree `commondir`/`config.worktree`) first before falling back to trusted `<GitInstallDir>/etc/gitconfig` `core.autocrlf`.
+- Added regression suite `tests/c2_regressions.rs` (`<500` exec LOC); kept `src/velum/` untouched at Velum `0.3.4` and all modified/new non-legacy `.rs` files strictly `<500` exec LOC.
+
+---
+
+## 4.8.0+: Combined Suite #1 Remediation (`C1-E2E-3`, `C1-RT-4`)
+
+**Date:** 2026-12-25
+
+- **`C1-E2E-3` (`src/host_oracle.rs`, `src/receipts.rs`, `src/tools.rs`):** Added `receipts::tree_hash` (`<commit>^{tree}` 40/64-hex resolution stored on `Tree::git_tree` strictly for clean commits/refs, never spoofed on dirty trees) and `host_oracle::stamp_v2_receipt_fields`, emitting `"tool": "trammel"`, `"schema_version": 2`, `"passed": <bool>`, `"receipt_kind": "host_oracle"`, `"guest_summary_trusted_alone": false`, `"host_checks"`, `"git_tree"`, and `"git_commit"` alongside `"success"` and `"status"` on fresh, cached, and `verify_fix` JSON receipts as well as stored receipt rows so real Trammel v2 JSON receipts verify cleanly under `Adsertio`'s `trammel:<json>#host-oracle`.
+- **`C1-RT-4` (`src/gitref.rs`, `src/receipts.rs`):** Resolved trusted OS `git.exe` strictly from fixed system locations first (never executing `.cmd`/`.bat` shims or untrusted `PATH` directories), scrubbed ALL `GIT_*` environment variables case-insensitively (`std::env::vars_os()`), set `GIT_CONFIG_NOSYSTEM=1` and `GIT_CONFIG_GLOBAL=NUL`/`/dev/null`, and passed `-c core.fsmonitor=false` (preserving Windows CRLF cleanliness on `status`/`diff HEAD` under `GIT_CONFIG_NOSYSTEM=1`).
+- Added targeted regression tests in `tests/c1_regressions.rs`; kept `src/velum/` untouched at Velum `0.3.3`.
+- Synced embedded `src/velum/` subset to Velum `0.3.4` (verbatim 20 leaf files incl. `compact.rs`, `privacy_tokens.rs`, `privacy_tokens_helpers.rs`, `privacy_tokens_prefixes.rs`, `root.rs`; `velum embed-check src/velum` `release=0.3.4 kind=subset files=21 stamp=33fffde4a0b9617b4ff70a09191cdeb51c2a1b07bc94e739e35510399831280f`) and updated pinned hashes in `tests/velum_copy.rs`.
+
+---
+
+## 4.8.0+: Pass #2 Adversarial QA Remediation (`T-P2-1`..`T-P2-15`)
+
+**Date:** 2026-12-25
+
+- **`T-P2-1` (`src/workspace.rs`):** Replaced `path.is_dir()` with `fs::symlink_metadata` + `is_symlink_or_reparse` in `list_tree`, `walk_for_left`, `left_behind`, `sync`, and `finish`; added `purge_reparse_entries` / `remove_reparse_entry` so cached verify workspace sync unlinks symlinks/Windows directory junctions without ever traversing or deleting external targets, and guarded `write_edit` against symlink/reparse targets.
+- **`T-P2-2` (`src/workspace.rs`, `src/harness.rs`, `src/verify_fix_checks.rs`):** Routed `Workspace::write_edit` through `compact_io::confine_path_in_root` rejecting absolute/drive-relative (`C:...`), colon/ADS, DOS-device, trailing-dot/space, and symlink paths; returned `Refusal { code: "bad_edit", ... }` from `harness::prepare`.
+- **`T-P2-3` (`src/cli.rs`, `src/export.rs`, `src/tools.rs`, `src/root.rs`):** Shared `export::write_confined_json` to confine CLI `trammel run --export` (rejecting `.git`, `.trammel`, `.sigillum`, trailing-dot variants, DOS devices, and outside paths); confined caller-supplied MCP `store` args inside `project_root` outside `.git`/`.sigillum` and validated operator `--store`/`TRAMMEL_DB_PATH` overrides via `root::validate_store_override` (walking existing ancestors for symlinks/reparse points and canonicalizing the deepest existing ancestor against `.git`/`.sigillum`/DOS devices before any `create_dir_all`).
+- **`T-P2-4` (`src/canon.rs`, `src/json.rs`, `scripts/syntax_core_manifest.txt`):** Encoded non-BMP Unicode scalars (`> 0xFFFF`) as RFC 8259 UTF-16 surrogate pairs (`\uXXXX\uXXXX`) in `canon::write_ascii_string` and decoded UTF-16 surrogate pairs (rejecting unpaired surrogates) in `json::Parser::unicode_escape`; updated `scripts/syntax_core_manifest.txt`.
+- **`T-P2-5` (`src/tools.rs`):** Guarded `apply_commit_phase1` to skip `verify_commit_phase1` (`commit_executed: false, skipped: true`) whenever `verdict.success != true`.
+- **`T-P2-6` (`src/verify_fix.rs`, `src/tools.rs`):** Threaded `host_oracle`, `spec_lock_verify`, and `spec_lock_manifest` into `VerifyFixRequest`, Phase 2 `VerifyRequest`, receipt cache salt, output fields, and `tool_ledger`, failing closed (`HOST_ORACLE_FAILED` / `SPEC_LOCK_FAILED`).
+- **`T-P2-7` (`src/gitref.rs`):** Stripped inherited repo/config-redirecting `GIT_*` environment variables (`GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE`, `GIT_OBJECT_DIRECTORY`, `GIT_ALTERNATE_OBJECT_DIRECTORIES`, `GIT_COMMON_DIR`, `GIT_CONFIG*`, `GIT_CONFIG_KEY_*`, `GIT_CONFIG_VALUE_*`, `GIT_NAMESPACE`, `GIT_CEILING_DIRECTORIES`) in `git_cmd`.
+- **`T-P2-8` (`src/commit_gate.rs`, `src/compact_io.rs`, `src/snapshot.rs`):** Added `".trammel"` to `resolve_msg_file` forbidden directories and rejected reserved Windows DOS device names (`CON`, `PRN`, `AUX`, `NUL`, `CONIN$`, `CONOUT$`, `CLOCK$`, `COM1`-`COM9`, `LPT1`-`LPT9`) in `compact_io::confine_path_in_root` and `snapshot::validate_rel_path`.
+- **`T-P2-9` (`src/commit_gate.rs`, `src/harness.rs`):** Drained `git commit` stdout/stderr concurrently via `harness::drain`/`text_of`/`join_briefly` in `run_git_bounded` so hooks printing >64 KiB never deadlock.
+- **`T-P2-10` (`src/compact_io.rs`, `src/host_oracle.rs`):** Failed closed on endpoints with internal whitespace/control chars and RFC 8215 NAT64 `64:ff9b:1::/48` in `is_loopback_endpoint`, and validated every non-empty line of `wire_capture_path` in `evaluate_wire_provenance`.
+- **`T-P2-11` (`src/walk.rs`, `src/lang/analyze.rs`):** Skipped symlinks and Windows directory junctions via `fs::symlink_metadata` + `snapshot::is_symlink_or_reparse` in `walk_sources` and `analyze::estimate`.
+- **`T-P2-12` (`src/lang/imports.rs`, `src/lang/symbols.rs`):** Fixed UTF-8 char-boundary slicing panics in `go_import_paths`, `typedef_alias`, `cpp_function`, and `csharp_method`.
+- **`T-P2-13` (`src/store.rs`, `src/ready.rs`):** Added `validate_store_doc` checking integer `schema_version` and JSON-array types for all store tables on load (preventing `table_mut` panics and flagging damaged stores in `ready`), and refused opening/overwriting when `.trammel/journal` contains unparseable/invalid lines with no recovered snapshot.
+- **`T-P2-14` (`src/compact_io.rs`, `src/tools.rs`, `src/cli.rs`):** Clamped negative `max_bytes`, `limit`, `max_steps`, `num_beams`, and `failed_tests_more` in signed `i64` space before casting to `usize`.
+- **`T-P2-15` (`src/cli.rs`, `src/mcp.rs`):** Rejected unknown flags/args on `trammel mcp` with exit `2` before reading stdin, and emitted JSON-RPC `-32600` (`Invalid Request`) on non-object/batch JSON in `mcp::serve`.
+- Added regression suites `tests/p2_security_regressions.rs` and `tests/p2_runtime_regressions.rs`.
+- Synced embedded `src/velum/` subset to Velum `0.3.3` (verbatim 20 leaf files incl. `privacy_context.rs`, `privacy_context_eval.rs`, `privacy_pem.rs`, `privacy_tokens_urls.rs`, `root.rs`; `velum embed-check src/velum` `release=0.3.3 kind=subset files=21 stamp=c7d837d02c29c57073da37bd981ea43b1a4898c8e08b83885b405ca133eaec84`) and updated pinned hashes in `tests/velum_copy.rs`.
+
+---
+
+## 4.8.0+: Meta-Adversarial Review #1 (`MR1-5`, `MR1-8`, `MR1-20`) hardening
+
+**Date:** 2026-12-25
+
+- **`MR1-5` (`src/json.rs`):** Added `MAX_JSON_DEPTH = 128` and `depth: usize` nesting tracking to the recursive JSON parser so 20,000-deep arrays/objects return clean `ParseError` (`-32700` on `trammel-mcp`) instead of stack overflow.
+- **`MR1-8` (`src/bin/trammel_mcp.rs`):** Handled `-h`/`--help` and `-V`/`--version` (exit `0`) and rejected unknown CLI args (exit `2`) before entering the stdio MCP loop.
+- **`MR1-20` (`src/compact_io.rs`, `src/host_oracle.rs`, `src/commit_gate.rs`, `src/tools.rs`):** Hardened `is_loopback_endpoint` to catch IPv4-mapped/translated/compatible/NAT64/6to4 IPv6 (`[::ffff:127.0.0.1]:8080`, `[0:0:0:0:0:0:0:1]:8080`), trailing-dot and subdomain `localhost` (`localhost.`, `sub.localhost`), and BSD `inet_aton` decimal/hex/octal/shorthand IPv4 (`2130706433`, `0x7f000001`, `0177.0.0.1`, `127.1`), and added `".sigillum"` to `forbidden_dirs` in both `resolve_msg_file` and `export_plan`.
+- Added targeted regression tests in `tests/mr1_regressions.rs`.
+- Synced embedded `src/velum/` subset to Velum `0.3.2` (verbatim 20 leaf files incl. `root.rs`, `privacy_tokens_urls.rs`, `privacy_placeholders.rs`; `velum embed-check src/velum` `release=0.3.2 kind=subset files=21 stamp=5a7b5c96d574e31d6e5465d84bc739992fb520e7b86d33b062422c5a839cf199`) and updated pinned hashes in `tests/velum_copy.rs`.
+
+---
+
+## 4.7.0+: Velum v0.3.0, Law G7 host-oracle receipts (Idea 1.8), spec-lock (Idea 1.1), seam coordinates (Idea 1.11), Phase 1 commit gate & user-hunk rollback safety (Idea 1.12)
+
+**Date:** 2026-12-25
+
+- Updated embedded `src/velum/` subset to 20 verbatim `Velum v0.3.0` modules (`compact`, `crypto`, `health`, `json`, `json_parse`, `privacy*`, `root`, `stamp`, `unicode*`) pinned in `tests/velum_copy.rs` and verified via `velum embed-check src/velum`.
+- Added `src/host_oracle.rs`: Idea 1.8 Schema v2 `host_oracle` receipts preserving `"role": "receipt"` on both the stored step row and receipt payload, with host-measured `service_health_before`, `service_health_after`, `wire_provenance`, `stderr_clean`, `executed_target_count`, `expected_target_count`, `skipped_target_count`, `raw_artifact_entropy_ok`, and `guest_summary_trusted_alone: false` failing closed even when guest stdout emits `{"passed": true}`; plus Idea 1.1 optional `sigillum spec-lock verify` gate inside `verify_step`.
+- Extended `src/seam.rs`, `src/store.rs`, and `src/tools.rs` to link `start_plan` steps cleanly to `.swarmwork/handoffs/<seam>.md` coordinates (`seam_handoff_path`, `seam_section_span`).
+- Added `src/commit_gate.rs` and CLI `trammel commit-verify` / `verify_step` `commit_phase1`: exact staged-set parity check (`staged_set_parity_mismatch`), zero-exemption staged secret scan via `velum::privacy` strict mode, `git diff --cached --check`, direct commit-time `git verify-commit HEAD` (zero pre-flight `gpg-agent` probes), preserving `.git/index` and commit message file intact on signing failure/timeout.
+- Added pre-rollback user-hunk safety check in `src/snapshot_rollback.rs` / `src/snapshot.rs` / `src/attempt_tools.rs` (`protect_user_hunks`, `expected_worker_hashes`, `user_hunks_preserved`, `user_hunk_conflicts`).
+- Added `src/compact_io.rs` and updated `src/root.rs`, `src/ready.rs`, `src/mcp.rs`, `src/cli.rs` for the 4 Shared Standalone Conventions: per-call `project_root` refusing `$HOME`/filesystem roots unless `allow_home_root: true`, compact default (`<= 3584 B`, `verbose: true`), and 5-state `health` (`READY_EMPTY | READY | ERROR`) in `trammel ready --json`.
+- Added `src/spec_lock.rs` and integration suites `tests/v03_host_oracle.rs` and `tests/v03_commit_conventions.rs` covering all new gates while maintaining 39-tool / 16-primary doc parity.
+- Audit `#104` hardening: added `compact_io::confine_path_in_root` symlink-safe confinement across `commit_gate::resolve_msg_file` (also blocking `.git/*` writes), `host_oracle::read_artifact_bytes` (`artifact_paths`, `wire_capture_path`), `spec_lock::verify_spec_lock` (`manifest_override`), and `spec_lock::verify_manifest_builtin` (manifest entries); updated `spec_lock::parse_sigillum_cli_output` to fail closed on Sigillum's canonical JSON schema (`status: "ok"|"not_configured"`, `locked_count`, `violations`); and fixed `tools::verify_step` to bypass cached pass receipts and execute `commit_phase1` before `settle(...)` across sync, `verify_fix`, and background job paths.
+- Pass `#1` Adversarial QA remediation (`T1–T9`): rejected NTFS trailing dots/spaces and ADS in `compact_io::confine_path_in_root` and enforced `.git`/`.trammel` exclusion via `confine_writable_path_in_root` across `commit_gate::resolve_msg_file` and `tools::export_plan`; prevented `Workspace::prepare`/`sync`/`copy_files` from dereferencing symlinks or Windows junctions and enforced `project_root` confinement across `host_oracle`, `spec_lock_in`, and `verify_fix_checks::build_phase1_edits`; bypassed receipt caching whenever `host_oracle.needs_live_probe()` is true; reset `score: 0.0`, `summary: FAIL ...`, and `verify_fix_status: COMMIT_PHASE1_FAILED` on `commit_phase1` failure; switched `mcp::serve` to bounded raw-byte line reads emitting `-32700` on non-UTF-8 and `-32602` on non-object `arguments`; refused overwriting corrupt `.trammel/store` in `Store::open`; and fixed CLI `--flag=val`, pre-subcommand flag skipping, and root validation in `run_goal`. Added regression coverage in `tests/v03_commit_conventions.rs` and `tests/v03_host_oracle.rs`.
+- Synced embedded `src/velum/` subset to Velum `0.3.1` (verbatim `privacy_pem.rs`, `privacy_placeholders.rs`, `privacy_tokens.rs`, `privacy_tokens_prefixes.rs`, `privacy_tokens_urls.rs`, `root.rs`; `velum embed-check src/velum` `release=0.3.1 kind=subset files=21 stamp=e9a3215627e58ef754bb6f1e901da268eb14d428b51f7d34bd2d0a7d666959be`) and updated pinned hashes in `tests/velum_copy.rs`.
+
+---
+
 ## 4.7.0: Section 2 evolution (FailureCapsule/rollback, seam defects, verify_fix, denominator honesty, tool_ledger, #153, trajectories)
 
 **Date:** 2026-12-13

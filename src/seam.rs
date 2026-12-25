@@ -18,12 +18,45 @@ use crate::store::Store;
 pub const SIGNAL_KIND: &str = "SEAM_DEFECT_SIGNAL";
 pub const MAX_SEAM_REOPENS: i64 = 1;
 
-/// Validate an optional `seam_contracts` array supplied to `start_plan`.
-/// Each contract needs a non-empty `seam_id` and `contract_ref` (e.g. a
-/// Relatum `<id>#<slug>@<stamp>` anchor or repo path), with optional `wave`,
-/// `files`, `step_ids`, `clauses`, and `frozen` (defaults to `true`).
+/// Validate an optional `seam_contracts` array (or top-level
+/// `seam_handoff_path` / `seam_section_span` coordinates) supplied to
+/// `start_plan`. Each contract carries `seam_id`, `contract_ref`, and optional
+/// `seam_handoff_path` (e.g. `.swarmwork/handoffs/<seam>.md`),
+/// `seam_section_span` (`#L<start>-L<end>`), `wave`, `files`, `step_ids`,
+/// `clauses`, and `frozen` (defaults to `true`).
 pub fn parse_seam_contracts(args: &Value) -> Result<Vec<Value>, Failure> {
+    let top_handoff = parse_optional_handoff_path(args, "seam_handoff_path")?;
+    let top_span = parse_optional_section_span(args, "seam_section_span")?;
     let Some(raw) = canon::get(args, "seam_contracts") else {
+        if let Some(path) = top_handoff {
+            let seam_id = canon::get(args, "seam_id")
+                .and_then(canon::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(String::from)
+                .unwrap_or_else(|| derive_seam_id(&path));
+            let contract_ref = match &top_span {
+                Some(span) => format!("{path}{span}"),
+                None => path.clone(),
+            };
+            let mut fields = vec![
+                ("seam_id", Value::string(seam_id)),
+                ("contract_ref", Value::string(contract_ref)),
+                ("seam_handoff_path", Value::string(path)),
+                ("frozen", Value::Bool(true)),
+            ];
+            if let Some(span) = top_span {
+                fields.push(("seam_section_span", Value::string(span)));
+            }
+            if let Some(wave) = canon::get(args, "wave")
+                .and_then(canon::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                fields.push(("wave", Value::string(wave)));
+            }
+            return Ok(vec![canon::obj(fields)]);
+        }
         return Ok(Vec::new());
     };
     if matches!(raw, Value::Null) {
@@ -33,31 +66,46 @@ pub fn parse_seam_contracts(args: &Value) -> Result<Vec<Value>, Failure> {
         Failure::new(
             "bad_argument",
             "seam_contracts must be an array of objects",
-            "Pass seam_contracts as [{seam_id, contract_ref, wave, files}]",
+            "Pass seam_contracts as [{seam_id, contract_ref, seam_handoff_path, seam_section_span, wave, files}]",
         )
     })?;
     let mut out = Vec::with_capacity(items.len());
     for (idx, item) in items.iter().enumerate() {
+        let handoff_path =
+            parse_optional_handoff_path(item, &format!("seam_contracts[{idx}].seam_handoff_path"))?
+                .or_else(|| top_handoff.clone());
+        let section_span =
+            parse_optional_section_span(item, &format!("seam_contracts[{idx}].seam_section_span"))?
+                .or_else(|| top_span.clone());
         let seam_id = canon::get(item, "seam_id")
             .and_then(canon::as_str)
             .map(str::trim)
             .filter(|s| !s.is_empty())
+            .map(String::from)
+            .or_else(|| handoff_path.as_deref().map(derive_seam_id))
             .ok_or_else(|| {
                 Failure::new(
                     "bad_argument",
                     format!("seam_contracts[{idx}].seam_id must be a non-empty string"),
-                    "Each seam contract requires seam_id and contract_ref",
+                    "Each seam contract requires seam_id and contract_ref (or seam_handoff_path)",
                 )
             })?;
         let contract_ref = canon::get(item, "contract_ref")
             .and_then(canon::as_str)
             .map(str::trim)
             .filter(|s| !s.is_empty())
+            .map(String::from)
+            .or_else(|| {
+                handoff_path.as_ref().map(|p| match &section_span {
+                    Some(span) => format!("{p}{span}"),
+                    None => p.clone(),
+                })
+            })
             .ok_or_else(|| {
                 Failure::new(
                     "bad_argument",
                     format!("seam_contracts[{idx}].contract_ref must be a non-empty string"),
-                    "Each seam contract requires seam_id and contract_ref",
+                    "Each seam contract requires contract_ref or seam_handoff_path",
                 )
             })?;
         let frozen = canon::get(item, "frozen")
@@ -68,6 +116,12 @@ pub fn parse_seam_contracts(args: &Value) -> Result<Vec<Value>, Failure> {
             ("contract_ref", Value::string(contract_ref)),
             ("frozen", Value::Bool(frozen)),
         ];
+        if let Some(path) = handoff_path {
+            fields.push(("seam_handoff_path", Value::string(path)));
+        }
+        if let Some(span) = section_span {
+            fields.push(("seam_section_span", Value::string(span)));
+        }
         if let Some(wave) = canon::get(item, "wave")
             .and_then(canon::as_str)
             .map(str::trim)
@@ -112,6 +166,73 @@ pub fn parse_seam_contracts(args: &Value) -> Result<Vec<Value>, Failure> {
         out.push(canon::obj(fields));
     }
     Ok(out)
+}
+
+fn parse_optional_handoff_path(obj: &Value, label: &str) -> Result<Option<String>, Failure> {
+    let Some(val) = canon::get(obj, "seam_handoff_path") else {
+        return Ok(None);
+    };
+    if matches!(val, Value::Null) {
+        return Ok(None);
+    }
+    let raw = canon::as_str(val)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| {
+            Failure::new(
+                "bad_argument",
+                format!("{label} must be a non-empty relative path string"),
+                "Pass e.g. \".swarmwork/handoffs/arena.md\"",
+            )
+        })?;
+    let norm = validate_rel_path(raw)
+        .map_err(|m| Failure::new("bad_path", m, "Use a project-relative seam handoff path"))?;
+    Ok(Some(norm))
+}
+
+fn parse_optional_section_span(obj: &Value, label: &str) -> Result<Option<String>, Failure> {
+    let Some(val) = canon::get(obj, "seam_section_span") else {
+        return Ok(None);
+    };
+    if matches!(val, Value::Null) {
+        return Ok(None);
+    }
+    if let Value::Object(_) = val {
+        let start = canon::get(val, "start_line").and_then(canon::as_i64);
+        let end = canon::get(val, "end_line").and_then(canon::as_i64);
+        if let (Some(s), Some(e)) = (start, end) {
+            if s >= 1 && e >= s {
+                return Ok(Some(format!("#L{s}-L{e}")));
+            }
+        }
+        return Err(Failure::new(
+            "bad_argument",
+            format!("{label} object must specify valid start_line >= 1 and end_line >= start_line"),
+            "Pass seam_section_span as \"#L10-L42\" or {\"start_line\": 10, \"end_line\": 42}",
+        ));
+    }
+    let raw = canon::as_str(val).map(str::trim).unwrap_or("");
+    normalize_section_span(raw).map(Some).ok_or_else(|| {
+        Failure::new(
+            "bad_argument",
+            format!("{label} ({raw:?}) must match #L<start>-L<end> with 1 <= start <= end"),
+            "Pass seam_section_span as \"#L10-L42\"",
+        )
+    })
+}
+
+/// Normalize `#L10-L42`, `L10-L42`, or `10-42` into canonical `#L10-L42`.
+pub fn normalize_section_span(raw: &str) -> Option<String> {
+    let stripped = raw.trim().trim_start_matches('#');
+    let (a, b) = stripped.split_once('-')?;
+    let start: u64 = a.trim_start_matches(['L', 'l']).parse().ok()?;
+    let end: u64 = b.trim_start_matches(['L', 'l']).parse().ok()?;
+    (start >= 1 && end >= start).then(|| format!("#L{start}-L{end}"))
+}
+
+fn derive_seam_id(handoff_path: &str) -> String {
+    let file = handoff_path.rsplit('/').next().unwrap_or(handoff_path);
+    file.strip_suffix(".md").unwrap_or(file).to_string()
 }
 
 /// Handler for the `emit_seam_defect` MCP/CLI tool.

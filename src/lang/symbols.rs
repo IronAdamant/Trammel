@@ -614,8 +614,8 @@ fn typedef_alias(line: &str) -> Option<String> {
     }
     let end = rest.find(';')?;
     let body = rest[..end].trim_end();
-    let name_start = body.rfind(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))?;
-    ident_at(&body[name_start + 1..])
+    let (_, tail) = body.rsplit_once(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))?;
+    ident_at(tail)
 }
 
 fn cpp_function(line: &str) -> Option<String> {
@@ -635,8 +635,8 @@ fn cpp_function(line: &str) -> Option<String> {
         return None;
     }
     let before = rest[..paren].trim_end();
-    let name_at = before.rfind(|c: char| c.is_whitespace() || "*&<>:".contains(c))?;
-    let name = ident_at(&before[name_at + 1..])?;
+    let (_, tail) = before.rsplit_once(|c: char| c.is_whitespace() || "*&<>:".contains(c))?;
+    let name = ident_at(tail)?;
     if ["if", "while", "for", "switch", "return", "catch"].contains(&name.as_str()) {
         return None;
     }
@@ -668,8 +668,8 @@ fn csharp_method(rest: &str) -> Option<String> {
     if !before.contains(' ') && !before.contains('<') {
         return None;
     }
-    let name_at = before.rfind(|c: char| c.is_whitespace() || c == '>')?;
-    let name = ident_at(&before[name_at + 1..])?;
+    let (_, tail) = before.rsplit_once(|c: char| c.is_whitespace() || c == '>')?;
+    let name = ident_at(tail)?;
     if [
         "if", "while", "for", "foreach", "switch", "catch", "lock", "using",
     ]

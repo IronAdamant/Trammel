@@ -45,6 +45,18 @@ pub fn git_head_files(root: &Path, scope: &[String]) -> BTreeSet<String> {
         .collect()
 }
 
+/// SHA-256 hex digest of `HEAD:<rel>` when `rel` is committed in `HEAD`.
+pub fn git_head_blob_sha256(root: &Path, rel: &str) -> Option<String> {
+    let out = crate::gitref::git_cmd(root)
+        .args(["show", &format!("HEAD:{rel}")])
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    out.status
+        .success()
+        .then(|| crate::hash::sha256_hex(&out.stdout))
+}
+
 pub fn git_index_entries(root: &Path, scope: &[String]) -> BTreeMap<String, IndexEntry> {
     let mut cmd = crate::gitref::git_cmd(root);
     cmd.args(["ls-files", "-s", "-z", "--"]);

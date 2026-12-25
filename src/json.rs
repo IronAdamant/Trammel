@@ -34,10 +34,14 @@ pub struct ParseError {
     pub offset: usize,
 }
 
+/// Maximum permitted nesting depth for arrays and objects to prevent stack overflow.
+pub const MAX_JSON_DEPTH: usize = 128;
+
 pub fn parse(input: &str) -> Result<Value, ParseError> {
     let mut parser = Parser {
         bytes: input.as_bytes(),
         index: 0,
+        depth: 0,
     };
     parser.skip();
     let value = parser.value()?;
@@ -61,6 +65,7 @@ pub fn to_vec(value: &Value) -> Vec<u8> {
 struct Parser<'a> {
     bytes: &'a [u8],
     index: usize,
+    depth: usize,
 }
 
 impl<'a> Parser<'a> {
@@ -105,6 +110,16 @@ impl<'a> Parser<'a> {
     }
 
     fn array(&mut self) -> Result<Value, ParseError> {
+        if self.depth >= MAX_JSON_DEPTH {
+            return Err(self.error("maximum JSON nesting depth exceeded"));
+        }
+        self.depth += 1;
+        let result = self.array_inner();
+        self.depth -= 1;
+        result
+    }
+
+    fn array_inner(&mut self) -> Result<Value, ParseError> {
         self.index += 1;
         let mut items = Vec::new();
         self.skip();
@@ -131,6 +146,16 @@ impl<'a> Parser<'a> {
     }
 
     fn object(&mut self) -> Result<Value, ParseError> {
+        if self.depth >= MAX_JSON_DEPTH {
+            return Err(self.error("maximum JSON nesting depth exceeded"));
+        }
+        self.depth += 1;
+        let result = self.object_inner();
+        self.depth -= 1;
+        result
+    }
+
+    fn object_inner(&mut self) -> Result<Value, ParseError> {
         self.index += 1;
         let mut pairs = Vec::new();
         self.skip();
@@ -211,16 +236,37 @@ impl<'a> Parser<'a> {
         Err(self.error("unterminated string"))
     }
 
-    fn unicode_escape(&mut self) -> Result<char, ParseError> {
+    fn hex4(&mut self) -> Result<u16, ParseError> {
         if self.index + 4 > self.bytes.len() {
             return Err(self.error("truncated unicode escape"));
         }
         let hex = std::str::from_utf8(&self.bytes[self.index..self.index + 4])
             .map_err(|_| self.error("invalid unicode escape"))?;
         self.index += 4;
-        let code =
-            u32::from_str_radix(hex, 16).map_err(|_| self.error("invalid unicode escape"))?;
-        char::from_u32(code).ok_or_else(|| self.error("invalid unicode scalar"))
+        u16::from_str_radix(hex, 16).map_err(|_| self.error("invalid unicode escape"))
+    }
+
+    fn unicode_escape(&mut self) -> Result<char, ParseError> {
+        let first = self.hex4()?;
+        if (0xD800..=0xDBFF).contains(&first) {
+            if self.bytes.get(self.index) != Some(&b'\\')
+                || self.bytes.get(self.index + 1) != Some(&b'u')
+            {
+                return Err(self.error("unpaired UTF-16 high surrogate"));
+            }
+            self.index += 2;
+            let second = self.hex4()?;
+            if !(0xDC00..=0xDFFF).contains(&second) {
+                return Err(self.error("expected UTF-16 low surrogate"));
+            }
+            let code =
+                0x10000 + (((u32::from(first) - 0xD800) << 10) | (u32::from(second) - 0xDC00));
+            char::from_u32(code).ok_or_else(|| self.error("invalid unicode scalar"))
+        } else if (0xDC00..=0xDFFF).contains(&first) {
+            Err(self.error("unpaired UTF-16 low surrogate"))
+        } else {
+            char::from_u32(u32::from(first)).ok_or_else(|| self.error("invalid unicode scalar"))
+        }
     }
 
     fn number(&mut self) -> Result<Value, ParseError> {

@@ -309,9 +309,16 @@ impl Workspace {
         let started = now_nanos();
         let before = self.recorded;
         fs::create_dir_all(&self.tree).map_err(|e| e.to_string())?;
+        // Remove any symlinks or Windows directory junctions left by a previous
+        // test run BEFORE syncing files so nothing can ever write or delete
+        // through a reparse target outside the sandbox.
+        purge_reparse_entries(&self.tree);
         let mut next = BTreeMap::new();
         let wanted: BTreeSet<&str> = files.iter().map(|s| s.as_str()).collect();
         for rel in files {
+            if has_symlink_component(&self.origin, rel) || has_symlink_component(&self.tree, rel) {
+                continue;
+            }
             let from = self.origin.join(rel);
             let to = self.tree.join(rel);
             let Some(src) = stamp(&from) else { continue };
@@ -341,12 +348,15 @@ impl Workspace {
             }
         }
         // Whatever the last run left behind that the source does not have.
-        for stale in list_tree(&self.tree) {
-            if wanted.contains(stale.as_str()) {
-                continue;
-            }
+        for (stale, is_reparse) in list_tree(&self.tree) {
             let path = self.tree.join(&stale);
-            let _ = fs::remove_file(&path);
+            if is_reparse {
+                remove_reparse_entry(&path);
+            } else if wanted.contains(stale.as_str()) {
+                continue;
+            } else {
+                let _ = fs::remove_file(&path);
+            }
             // And the folders it leaves empty, so the tree looks like a checkout.
             let mut dir = path.parent();
             while let Some(d) = dir.filter(|d| *d != self.tree.as_path()) {
@@ -377,18 +387,34 @@ impl Workspace {
     /// Write one edit into the copy. Its manifest entry is dropped, so the
     /// next run compares the file with the project again and restores it.
     pub fn write_edit(&mut self, rel: &str, content: &str) -> Result<(), String> {
-        let clean = crate::walk::norm_slash(rel);
-        let escapes = Path::new(rel).is_absolute()
-            || rel.replace('\\', "/").split('/').any(|p| p == "..")
-            || clean.is_empty();
-        if escapes {
+        let trimmed = rel.trim();
+        if trimmed.is_empty()
+            || Path::new(trimmed).is_absolute()
+            || trimmed.starts_with('/')
+            || trimmed.starts_with('\\')
+            || trimmed.contains(':')
+        {
             return Err(format!(
                 "{rel}: edit paths must be relative to the project and stay inside it"
             ));
         }
-        let dest = self.tree.join(&clean);
+        let dest = crate::compact_io::confine_path_in_root(&self.tree, trimmed)
+            .map_err(|f| format!("{rel}: {}", f.message))?;
+        let clean = rel_slash(&dest, &self.tree);
+        if clean.is_empty() {
+            return Err(format!(
+                "{rel}: edit paths must be relative to the project and stay inside it"
+            ));
+        }
         if let Some(parent) = dest.parent() {
             fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+        if let Ok(meta) = fs::symlink_metadata(&dest) {
+            if crate::snapshot::is_symlink_or_reparse(&meta) {
+                return Err(format!(
+                    "{rel}: refuses writing through symlink/reparse target"
+                ));
+            }
         }
         self.manifest.remove(&clean);
         fs::write(&dest, content).map_err(|e| format!("{rel}: {e}"))?;
@@ -423,6 +449,12 @@ impl Workspace {
                 continue;
             };
             let path = self.tree.join(rel);
+            if let Ok(meta) = fs::symlink_metadata(&path) {
+                if crate::snapshot::is_symlink_or_reparse(&meta) {
+                    out.modified.push((rel.clone(), None));
+                    continue;
+                }
+            }
             if stamp(&path) == Some(put.dst) && trusted(put.dst, self.recorded) {
                 continue;
             }
@@ -455,8 +487,8 @@ impl Workspace {
         out
     }
 
-    /// Every file in the tree, without descending into a generated directory
-    /// the source has no files in.
+    /// Every file in the tree, without descending into symlinks/junctions or a
+    /// generated directory the source has no files in.
     fn walk_for_left(&self) -> BTreeSet<String> {
         let mut out = BTreeSet::new();
         let mut stack = vec![self.tree.clone()];
@@ -467,7 +499,14 @@ impl Workspace {
             for entry in entries.flatten() {
                 let path = entry.path();
                 let rel = rel_slash(&path, &self.tree);
-                if path.is_dir() {
+                let Ok(meta) = fs::symlink_metadata(&path) else {
+                    continue;
+                };
+                if crate::snapshot::is_symlink_or_reparse(&meta) {
+                    out.insert(rel);
+                    continue;
+                }
+                if meta.is_dir() {
                     let name = entry.file_name().to_string_lossy().into_owned();
                     let prefix = format!("{rel}/");
                     let source_has = self
@@ -479,7 +518,7 @@ impl Workspace {
                     if !is_ignored_dir(&name) || source_has {
                         stack.push(path);
                     }
-                } else {
+                } else if meta.is_file() {
                     out.insert(rel);
                 }
             }
@@ -497,6 +536,7 @@ impl Workspace {
                 let _ = write_manifest(path, &self.manifest, self.recorded);
             }
             None => {
+                purge_reparse_entries(&self.tree);
                 let _ = fs::remove_dir_all(&self.tree);
             }
         }
@@ -768,17 +808,40 @@ pub fn fresh_dir() -> PathBuf {
     std::env::temp_dir().join(format!("trv-{}-{n}", std::process::id()))
 }
 
+/// True when any component of `rel` under `root` is a symlink or Windows reparse point.
+fn has_symlink_component(root: &Path, rel: &str) -> bool {
+    let mut cur = root.to_path_buf();
+    for seg in rel.replace('\\', "/").split('/').filter(|s| !s.is_empty()) {
+        cur.push(seg);
+        if let Ok(meta) = fs::symlink_metadata(&cur) {
+            if crate::snapshot::is_symlink_or_reparse(&meta) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 /// The files a verify copies, relative and `/`-separated: what git would
 /// commit (tracked plus untracked-not-ignored, submodules expanded), or
-/// outside git every file except generated directories. The Trammel store is
-/// never copied.
+/// outside git every file except generated directories. The Trammel store and
+/// symlinks/Windows junctions are never copied or dereferenced.
 pub fn project_files(root: &Path) -> Vec<String> {
     let listed = match git_files(root) {
         Some(files) => {
             let mut out = Vec::new();
             for rel in files {
+                if has_symlink_component(root, &rel) {
+                    continue;
+                }
                 let path = root.join(&rel);
-                if path.is_dir() {
+                let Ok(meta) = fs::symlink_metadata(&path) else {
+                    continue;
+                };
+                if crate::snapshot::is_symlink_or_reparse(&meta) {
+                    continue;
+                }
+                if meta.is_dir() {
                     // A submodule: git lists its path, not its files.
                     out.extend(
                         walk_files(&path)
@@ -795,7 +858,9 @@ pub fn project_files(root: &Path) -> Vec<String> {
     };
     let mut out: Vec<String> = listed
         .into_iter()
-        .filter(|rel| rel.split('/').next() != Some(".trammel"))
+        .filter(|rel| {
+            rel.split('/').next() != Some(".trammel") && !has_symlink_component(root, rel)
+        })
         .collect();
     out.sort();
     out.dedup();
@@ -831,7 +896,7 @@ pub fn git_files(root: &Path) -> Option<Vec<String>> {
     Some(files)
 }
 
-/// Every file under `dir` except generated directories and the store.
+/// Every file under `dir` except generated directories, the store, and symlinks/junctions.
 fn walk_files(dir: &Path) -> Vec<String> {
     let mut out = Vec::new();
     let mut stack = vec![dir.to_path_buf()];
@@ -842,11 +907,17 @@ fn walk_files(dir: &Path) -> Vec<String> {
         for entry in entries.flatten() {
             let name = entry.file_name().to_string_lossy().into_owned();
             let path = entry.path();
-            if path.is_dir() {
+            let Ok(meta) = fs::symlink_metadata(&path) else {
+                continue;
+            };
+            if crate::snapshot::is_symlink_or_reparse(&meta) {
+                continue;
+            }
+            if meta.is_dir() {
                 if !is_ignored_dir(&name) && name != ".trammel" {
                     stack.push(path);
                 }
-            } else if path.is_file() {
+            } else if meta.is_file() {
                 out.push(rel_slash(&path, dir));
             }
         }
@@ -855,8 +926,39 @@ fn walk_files(dir: &Path) -> Vec<String> {
     out
 }
 
-/// Every file in a copy, nothing skipped.
-fn list_tree(dir: &Path) -> Vec<String> {
+/// Unlink a symlink or Windows directory junction without ever following or
+/// modifying its target.
+fn remove_reparse_entry(path: &Path) {
+    if fs::remove_file(path).is_err() {
+        let _ = fs::remove_dir(path);
+    }
+}
+
+/// Remove every symlink or Windows reparse point anywhere under `dir` without
+/// ever traversing into its target.
+fn purge_reparse_entries(dir: &Path) {
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(current) = stack.pop() {
+        let Ok(entries) = fs::read_dir(&current) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let Ok(meta) = fs::symlink_metadata(&path) else {
+                continue;
+            };
+            if crate::snapshot::is_symlink_or_reparse(&meta) {
+                remove_reparse_entry(&path);
+            } else if meta.is_dir() {
+                stack.push(path);
+            }
+        }
+    }
+}
+
+/// Every regular file and reparse entry in a copy, never descending into
+/// symlinks or Windows directory junctions. Returns `(rel_path, is_reparse)`.
+fn list_tree(dir: &Path) -> Vec<(String, bool)> {
     let mut out = Vec::new();
     let mut stack = vec![dir.to_path_buf()];
     while let Some(current) = stack.pop() {
@@ -865,22 +967,33 @@ fn list_tree(dir: &Path) -> Vec<String> {
         };
         for entry in entries.flatten() {
             let path = entry.path();
-            if path.is_dir() {
+            let Ok(meta) = fs::symlink_metadata(&path) else {
+                continue;
+            };
+            if crate::snapshot::is_symlink_or_reparse(&meta) {
+                out.push((rel_slash(&path, dir), true));
+            } else if meta.is_dir() {
                 stack.push(path);
-            } else {
-                out.push(rel_slash(&path, dir));
+            } else if meta.is_file() {
+                out.push((rel_slash(&path, dir), false));
             }
         }
     }
     out
 }
 
-/// Copy `files` of `src` into a new directory `dst`.
+/// Copy `files` of `src` into a new directory `dst`, skipping symlinks/reparse points.
 pub fn copy_files(src: &Path, dst: &Path, files: &[String]) -> Result<(), String> {
     fs::create_dir_all(dst).map_err(|e| e.to_string())?;
     for rel in files {
+        if has_symlink_component(src, rel) {
+            continue;
+        }
         let from = src.join(rel);
-        if !from.is_file() {
+        let Ok(meta) = fs::symlink_metadata(&from) else {
+            continue;
+        };
+        if crate::snapshot::is_symlink_or_reparse(&meta) || !meta.is_file() {
             continue;
         }
         let to = dst.join(rel);

@@ -43,6 +43,12 @@ pub struct VerifyRequest {
     pub preflight_uncommitted: bool,
     /// When true, any skipped or ignored test causes the run to fail.
     pub strict_skips: bool,
+    /// Optional Law G7 host-side oracle specification (Idea 1.8).
+    pub host_oracle: crate::host_oracle::HostOracleSpec,
+    /// Optional Idea 1.1 `sigillum spec-lock verify` gate.
+    pub spec_lock_verify: bool,
+    /// Optional custom spec-lock manifest path.
+    pub spec_lock_manifest: Option<String>,
 }
 
 impl VerifyRequest {
@@ -58,6 +64,9 @@ impl VerifyRequest {
             git_ref: None,
             preflight_uncommitted: false,
             strict_skips: false,
+            host_oracle: crate::host_oracle::HostOracleSpec::default(),
+            spec_lock_verify: false,
+            spec_lock_manifest: None,
         }
     }
 }
@@ -193,7 +202,12 @@ pub fn prepare(request: &VerifyRequest) -> Result<Stage, Refusal> {
     for (path, content) in &request.edits {
         if let Err(err) = ws.write_edit(path, content) {
             ws.finish();
-            return Ok(Stage::Done(fail(&err, static_analysis, preflight)));
+            return Err(Refusal {
+                code: "bad_edit",
+                message: err,
+                hint: "Use symlink-free relative paths confined strictly inside project_root"
+                    .into(),
+            });
         }
     }
     Ok(Stage::Ready(Box::new(Ready {
@@ -266,6 +280,7 @@ fn run(ready: Ready, request: &VerifyRequest) -> Value {
     if let Some(target) = &ws.target {
         env.push(("CARGO_TARGET_DIR", target.clone()));
     }
+    let service_before = crate::host_oracle::probe_service_health(&request.host_oracle);
     let outcome = run_cmd(
         &ws.tree,
         &request.test_cmd,
@@ -273,6 +288,7 @@ fn run(ready: Ready, request: &VerifyRequest) -> Value {
         &env,
         request.cancel.as_deref(),
     );
+    let service_after = crate::host_oracle::probe_service_health(&request.host_oracle);
     let left = ws.left_behind();
     let target = ws.target.clone().unwrap_or_else(|| ws.tree.join("target"));
     let copy = crate::canon::obj(vec![
@@ -286,9 +302,31 @@ fn run(ready: Ready, request: &VerifyRequest) -> Value {
         "the longest path a build would create in the copy is {} characters ({}), near Windows' limit of {}; if a build fails oddly, set TRAMMEL_VERIFY_CACHE to a shorter directory",
         ws.path_len.longest, ws.path_len.example, crate::pathlen::WINDOWS_MAX
     ));
-    ws.finish();
     let combined = format!("{}\n{}", outcome.output, outcome.trace);
     let test_counts = crate::testfail::parse_counts(&combined);
+    let executed_targets = test_counts.as_ref().map(|c| c.executed).unwrap_or(0);
+    let skipped_targets = test_counts.as_ref().map(|c| c.skipped).unwrap_or(0);
+    let host_report = crate::host_oracle::evaluate_host_checks(
+        &request.host_oracle,
+        &ws.tree,
+        &request.root,
+        service_before,
+        service_after,
+        &outcome.output,
+        &outcome.trace,
+        outcome.success,
+        executed_targets,
+        skipped_targets,
+        request.strict_skips,
+    );
+    let spec_lock_report = request.spec_lock_verify.then(|| {
+        crate::spec_lock::verify_spec_lock_in(
+            &ws.tree,
+            &request.root,
+            request.spec_lock_manifest.as_deref(),
+        )
+    });
+    ws.finish();
     let skipped_names = if test_counts.as_ref().map(|c| c.skipped > 0).unwrap_or(false) {
         crate::testfail::skipped_tests(&combined)
     } else {
@@ -301,16 +339,41 @@ fn run(ready: Ready, request: &VerifyRequest) -> Value {
     } else {
         None
     };
-    let effective_success = outcome.success && count_error.is_none();
+    let spec_lock_ok = spec_lock_report
+        .as_ref()
+        .map(|r| r.verified)
+        .unwrap_or(true);
+    let effective_success =
+        outcome.success && count_error.is_none() && host_report.passed && spec_lock_ok;
     let failed = if effective_success {
         Vec::new()
     } else {
         crate::testfail::failed_tests(&combined)
     };
-    let full_trace = match &count_error {
-        Some(reason) if outcome.trace.trim().is_empty() => reason.clone(),
-        Some(reason) => format!("{}\n{reason}", outcome.trace),
-        None => outcome.trace.clone(),
+    let mut extra_notes = Vec::new();
+    if let Some(reason) = &count_error {
+        extra_notes.push(reason.clone());
+    }
+    if !host_report.passed {
+        extra_notes.push(format!(
+            "host_oracle failed closed: {}",
+            host_report.reasons.join("; ")
+        ));
+    }
+    if let Some(sl) = &spec_lock_report {
+        if !sl.verified {
+            extra_notes.push(format!(
+                "sigillum spec-lock verify failed: {}",
+                sl.failures.join("; ")
+            ));
+        }
+    }
+    let full_trace = if extra_notes.is_empty() {
+        outcome.trace.clone()
+    } else if outcome.trace.trim().is_empty() {
+        extra_notes.join("\n")
+    } else {
+        format!("{}\n{}", outcome.trace, extra_notes.join("\n"))
     };
     let (trace, truncated) = cap_text(&full_trace, request.cap, request.full_output);
     let (output, out_trunc) = cap_text(&outcome.output, request.cap, request.full_output);
@@ -385,6 +448,43 @@ fn run(ready: Ready, request: &VerifyRequest) -> Value {
         LedgerEntry::new(&cmd_name, LedgerStatus::Fail, ev)
     };
     ledger_entries.push(primary_entry);
+    if !host_report.passed {
+        ledger_entries.push(LedgerEntry::new(
+            "host_oracle",
+            LedgerStatus::Fail,
+            host_report.reasons.join("; "),
+        ));
+    } else if request.host_oracle.explicit {
+        ledger_entries.push(LedgerEntry::new(
+            "host_oracle",
+            LedgerStatus::Pass,
+            format!(
+                "service={}->{}, wire={}, entropy_ok={}",
+                host_report.checks.service_health_before,
+                host_report.checks.service_health_after,
+                host_report.checks.wire_provenance,
+                host_report.checks.raw_artifact_entropy_ok
+            ),
+        ));
+    }
+    if let Some(sl) = &spec_lock_report {
+        ledger_entries.push(LedgerEntry::new(
+            "sigillum_spec_lock",
+            if sl.verified {
+                LedgerStatus::Pass
+            } else {
+                LedgerStatus::Fail
+            },
+            if sl.verified {
+                format!(
+                    "verified {} locked spec file(s) via {}",
+                    sl.checked_files, sl.method
+                )
+            } else {
+                sl.failures.join("; ")
+            },
+        ));
+    }
     let mut out = crate::canon::obj(vec![
         ("success", Value::Bool(effective_success)),
         (
@@ -409,7 +509,25 @@ fn run(ready: Ready, request: &VerifyRequest) -> Value {
         ("static_analysis", static_analysis),
         ("preflight", preflight),
         ("tool_ledger", ledger::to_value(&ledger_entries)),
+        (
+            "receipt_kind",
+            Value::string(crate::host_oracle::RECEIPT_KIND_HOST_ORACLE),
+        ),
+        ("host_checks", host_report.checks.to_value()),
+        ("guest_summary_trusted_alone", Value::Bool(false)),
     ]);
+    if !host_report.passed {
+        crate::canon::insert(&mut out, "host_oracle_failed", Value::Bool(true));
+        crate::canon::insert(
+            &mut out,
+            "host_oracle_reasons",
+            Value::Array(host_report.reasons.into_iter().map(Value::String).collect()),
+        );
+    }
+    if let Some(sl) = spec_lock_report {
+        crate::canon::insert(&mut out, "spec_lock_verified", Value::Bool(sl.verified));
+        crate::canon::insert(&mut out, "spec_lock", sl.to_value());
+    }
     if let Some(counts) = test_counts {
         if counts.skipped > 0 {
             crate::canon::insert(&mut out, "skipped", Value::Int(counts.skipped as i64));
@@ -592,7 +710,7 @@ pub fn no_op_cmd() -> Vec<String> {
 
 /// Read a pipe into a shared buffer while the command runs, so a timeout can
 /// still report what was printed.
-fn drain<R: Read + Send + 'static>(
+pub(crate) fn drain<R: Read + Send + 'static>(
     pipe: Option<R>,
 ) -> (Arc<Mutex<Vec<u8>>>, std::thread::JoinHandle<()>) {
     let buffer = Arc::new(Mutex::new(Vec::new()));
@@ -614,7 +732,7 @@ fn drain<R: Read + Send + 'static>(
     (buffer, handle)
 }
 
-fn text_of(buffer: &Arc<Mutex<Vec<u8>>>) -> String {
+pub(crate) fn text_of(buffer: &Arc<Mutex<Vec<u8>>>) -> String {
     buffer
         .lock()
         .map(|held| String::from_utf8_lossy(&held).into_owned())
@@ -731,7 +849,7 @@ fn run_cmd(
 
 /// Wait up to two seconds for the pipe readers; a process outside the
 /// group that still holds a pipe must not hang the reply.
-fn join_briefly(out: std::thread::JoinHandle<()>, err: std::thread::JoinHandle<()>) {
+pub(crate) fn join_briefly(out: std::thread::JoinHandle<()>, err: std::thread::JoinHandle<()>) {
     let until = Instant::now() + Duration::from_secs(2);
     while Instant::now() < until && !(out.is_finished() && err.is_finished()) {
         std::thread::sleep(Duration::from_millis(5));

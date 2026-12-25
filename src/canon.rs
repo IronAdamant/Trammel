@@ -196,6 +196,12 @@ fn write_ascii_string(out: &mut String, text: &str) {
             '\n' => out.push_str("\\n"),
             '\r' => out.push_str("\\r"),
             '\t' => out.push_str("\\t"),
+            c if (c as u32) > 0xFFFF => {
+                let mut buf = [0u16; 2];
+                for unit in c.encode_utf16(&mut buf) {
+                    let _ = write!(out, "\\u{unit:04x}");
+                }
+            }
             c if (c as u32) < 0x20 || (c as u32) > 0x7e => {
                 let _ = write!(out, "\\u{:04x}", c as u32);
             }

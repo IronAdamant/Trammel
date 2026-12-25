@@ -6,7 +6,7 @@ use crate::harness::{self, VerifyRequest};
 use crate::json::Value;
 use crate::lang::analyze;
 use crate::planner::{self, Request};
-use crate::root::{find_root, legacy_db, store_dir};
+use crate::root::{legacy_db, store_dir};
 use crate::store::{self, ClaimError, Store};
 use crate::strategies;
 use std::path::{Path, PathBuf};
@@ -96,8 +96,28 @@ pub fn call(
             "Call tools/list",
         ));
     }
-    let root = arg_root(args, cwd);
-    let store_path = store_dir(&root, store_override.or(arg_path(args, "store").as_deref()));
+    let root = arg_root_checked(args, cwd)?;
+    if let Some(explicit) = store_override {
+        crate::root::validate_store_override(explicit)?;
+    }
+    let arg_store = match crate::canon::get(args, "store").filter(|v| !matches!(v, Value::Null)) {
+        Some(val) if store_override.is_none() => {
+            let raw = crate::canon::as_str(val).ok_or_else(|| {
+                Failure::new(
+                    "path_outside_root",
+                    "store must be a path string inside project_root",
+                    "Omit store (uses <project_root>/.trammel) or pass a symlink-free path inside project_root outside .git and .sigillum",
+                )
+            })?;
+            Some(crate::compact_io::confine_writable_path_in_root(
+                &root,
+                raw,
+                &[".git", ".sigillum"],
+            )?)
+        }
+        _ => None,
+    };
+    let store_path = store_dir(&root, store_override.or(arg_store.as_deref()));
     if let Some(db) = legacy_db(&root, store_override) {
         if !store_path.join("store").is_file()
             && name != "status"
@@ -338,7 +358,8 @@ fn dispatch(
                     s.list_recipes(
                         crate::canon::get(args, "limit")
                             .and_then(crate::canon::as_i64)
-                            .unwrap_or(50) as usize,
+                            .map(|n| n.clamp(0, 10_000) as usize)
+                            .unwrap_or(50),
                     )
                 })
                 .unwrap_or_default(),
@@ -476,7 +497,8 @@ fn dispatch(
                         crate::canon::get(args, "file_path").and_then(crate::canon::as_str),
                         crate::canon::get(args, "limit")
                             .and_then(crate::canon::as_i64)
-                            .unwrap_or(50) as usize,
+                            .map(|n| n.clamp(0, 10_000) as usize)
+                            .unwrap_or(50),
                     )
                 })
                 .unwrap_or_default(),
@@ -545,7 +567,7 @@ fn dispatch(
         "cancel_job" => Ok(crate::jobs::cancel(&required_str(args, "job_id")?)),
         "find_receipt" => find_receipt(args, root, store_path),
         "verify_plan" => verify_plan(args, root, store_path, store),
-        "export_plan" => export_plan(args, store),
+        "export_plan" => export_plan(args, root, store),
         "record_attempt" => crate::capsule::tool_record_attempt(args, root, store.unwrap()),
         "rollback_step" => crate::capsule::tool_rollback_step(args, root, store.unwrap()),
         "emit_seam_defect" => crate::seam::tool_emit_seam_defect(args, store.unwrap()),
@@ -581,11 +603,12 @@ fn plan_tool(
         .unwrap_or(false);
     request.max_steps = crate::canon::get(args, "max_steps")
         .and_then(crate::canon::as_i64)
-        .map(|n| n as usize);
+        .map(|n| n.clamp(0, 10_000) as usize);
     request.max_files = crate::canon::get(args, "max_files").and_then(crate::canon::as_i64);
     request.num_beams = crate::canon::get(args, "num_beams")
         .and_then(crate::canon::as_i64)
-        .unwrap_or(3) as usize;
+        .unwrap_or(3)
+        .clamp(1, 9) as usize;
     request.strict_greenfield = crate::canon::get(args, "strict_greenfield")
         .and_then(crate::canon::as_bool)
         .unwrap_or(false);
@@ -683,6 +706,16 @@ fn plan_tool(
                     if let Some(sid) = crate::canon::get(row, "id").cloned() {
                         crate::canon::insert(step, "id", sid);
                     }
+                    for coord in [
+                        "seam_handoff_path",
+                        "seam_section_span",
+                        "wave",
+                        "seam_refs",
+                    ] {
+                        if let Some(v) = crate::canon::get(row, coord).cloned() {
+                            crate::canon::insert(step, coord, v);
+                        }
+                    }
                 }
             }
         }
@@ -690,7 +723,21 @@ fn plan_tool(
             "steps",
             Value::Array(
                 rows.iter()
-                    .map(|r| pick(r, &["id", "step_index", "file", "action", "description"]))
+                    .map(|r| {
+                        pick(
+                            r,
+                            &[
+                                "id",
+                                "step_index",
+                                "file",
+                                "action",
+                                "description",
+                                "seam_handoff_path",
+                                "seam_section_span",
+                                "wave",
+                            ],
+                        )
+                    })
                     .collect(),
             ),
         )),
@@ -778,6 +825,9 @@ fn wants_full(args: &Value) -> bool {
     crate::canon::get(args, "full")
         .and_then(crate::canon::as_bool)
         .unwrap_or(false)
+        || crate::canon::get(args, "verbose")
+            .and_then(crate::canon::as_bool)
+            .unwrap_or(false)
 }
 
 const OMITTED: &str = "symbols, rationale, relevance parts, dependency_graph and analysis details; pass full: true for them";
@@ -898,6 +948,8 @@ fn compact_plan(plan: &Value) -> Value {
                     "claimed_at",
                     "verification",
                     "wave",
+                    "seam_handoff_path",
+                    "seam_section_span",
                     "seam_refs",
                     "reopened_by_seam",
                     "reopen_count",
@@ -1140,6 +1192,45 @@ fn verify_step(
             }
         })
         .unwrap_or_else(|| fallback.to_path_buf());
+    let commit_phase1_opts = crate::canon::get(args, "commit_phase1")
+        .filter(|v| !matches!(v, Value::Null))
+        .map(crate::commit_gate::CommitPhase1Options::from_value);
+    if let Some(c_opts) = &commit_phase1_opts {
+        let has_explicit_test = crate::canon::get(args, "test_cmd").is_some()
+            || crate::canon::get(args, "edits").is_some()
+            || crate::canon::get(args, "verify_fix").and_then(crate::canon::as_bool) == Some(true);
+        if !has_explicit_test {
+            let mut gate = crate::commit_gate::verify_commit_phase1(&root, c_opts)?;
+            let ok = crate::canon::get(&gate, "ok").and_then(crate::canon::as_bool) == Some(true);
+            crate::canon::insert(&mut gate, "success", Value::Bool(ok));
+            return Ok(gate);
+        }
+    }
+    let host_oracle = crate::host_oracle::HostOracleSpec::from_args(args);
+    let spec_lock_verify = crate::canon::get(args, "spec_lock_verify")
+        .and_then(crate::canon::as_bool)
+        .unwrap_or(false)
+        || crate::canon::get(args, "spec_lock_manifest").is_some();
+    let spec_lock_manifest = crate::canon::get(args, "spec_lock_manifest")
+        .and_then(crate::canon::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from);
+    let extra_salt = {
+        let mut s = host_oracle.cache_salt();
+        if spec_lock_verify {
+            s.push_str("|sl:");
+            s.push_str(
+                spec_lock_manifest
+                    .as_deref()
+                    .unwrap_or(".sigillum/spec-lock.manifest"),
+            );
+        }
+        if commit_phase1_opts.is_some() {
+            s.push_str("|cp1");
+        }
+        s
+    };
     let edits = edits_of(args)?;
     let test_edits = edits_field(args, "test_edits")?;
     let full = crate::canon::get(args, "full_output")
@@ -1256,6 +1347,7 @@ fn verify_step(
         let causal_tree = crate::receipts::Tree {
             id: format!("verify_fix:{base_commit}->{}", patched_tree.id),
             commit: patched_tree.commit.clone(),
+            git_tree: patched_tree.git_tree.clone(),
             head: patched_tree.head.clone().or(Some(base_commit.clone())),
             dirty: patched_tree.dirty.clone(),
             label: format!(
@@ -1266,7 +1358,8 @@ fn verify_step(
         };
         let command = test_cmd.join(" ");
         let (env, env_names) = crate::receipts::environment();
-        let key = crate::receipts::key_with_options(&causal_tree, &command, &env, strict_skips);
+        let key =
+            crate::receipts::key_with_salt(&causal_tree, &command, &env, strict_skips, &extra_salt);
         let identity = Identity {
             tree: causal_tree,
             command,
@@ -1285,15 +1378,22 @@ fn verify_step(
             full_output: full,
             strict_skips,
             cancel: None,
+            host_oracle: host_oracle.clone(),
+            spec_lock_verify,
+            spec_lock_manifest: spec_lock_manifest.clone(),
         };
         let mut verdict =
             crate::verify_fix::run(&vf_req).map_err(|r| Failure::new(r.code, r.message, r.hint))?;
+        apply_commit_phase1(&root, commit_phase1_opts.as_ref(), &mut verdict)?;
         let req_for_settle = VerifyRequest {
             edits: combined_edits,
             full_output: full,
             git_ref: None,
             preflight_uncommitted: false,
             strict_skips,
+            host_oracle,
+            spec_lock_verify,
+            spec_lock_manifest,
             ..VerifyRequest::new(root, test_cmd, timeout)
         };
         settle(
@@ -1316,7 +1416,10 @@ fn verify_step(
         git_ref,
         preflight_uncommitted,
         strict_skips,
-        ..VerifyRequest::new(root, test_cmd, timeout)
+        host_oracle,
+        spec_lock_verify,
+        spec_lock_manifest,
+        ..VerifyRequest::new(root.clone(), test_cmd, timeout)
     };
     // The receipt key. A bad ref is left for `prepare` to report.
     let identity = if request.test_cmd.is_empty() || !harness::preflight_ok(&request.edits) {
@@ -1336,7 +1439,13 @@ fn verify_step(
                 );
                 let command = request.test_cmd.join(" ");
                 let (env, env_names) = crate::receipts::environment();
-                let key = crate::receipts::key_with_options(&tree, &command, &env, strict_skips);
+                let key = crate::receipts::key_with_salt(
+                    &tree,
+                    &command,
+                    &env,
+                    strict_skips,
+                    &extra_salt,
+                );
                 Some(Identity {
                     tree,
                     command,
@@ -1348,8 +1457,12 @@ fn verify_step(
         }
     };
     // The same command on the same tree in the same environment ran before:
-    // answer from its receipt.
-    if let (false, Some(identity)) = (rerun, &identity) {
+    // answer from its receipt. Bypass cache when commit_phase1 or live host-oracle
+    // probes (service_addr, wire_capture_path, artifact_paths) are requested,
+    // because those inspect live host/staging state outside the git tree hash.
+    let bypass_cache =
+        rerun || commit_phase1_opts.is_some() || request.host_oracle.needs_live_probe();
+    if let (false, Some(identity)) = (bypass_cache, &identity) {
         let found = match held.as_deref_mut() {
             Some(store) => stored_answer(store, identity, &request.root, store_path),
             None if store_path.join("store").is_file() => Store::open_shared(store_path)
@@ -1390,6 +1503,8 @@ fn verify_step(
     let mut reply = match wait_s {
         Some(wait) => {
             let store_path = store_path.to_path_buf();
+            let job_root = root.clone();
+            let job_cp1 = commit_phase1_opts.clone();
             let label = identity
                 .as_ref()
                 .map(|i| i.tree.label.clone())
@@ -1401,6 +1516,19 @@ fn verify_step(
                 cancel,
                 move || {
                     let mut verdict = harness::finish(stage, &request);
+                    if let Err(err) = apply_commit_phase1(&job_root, job_cp1.as_ref(), &mut verdict)
+                    {
+                        crate::canon::insert(
+                            &mut verdict,
+                            "commit_phase1",
+                            crate::canon::obj(vec![
+                                ("ok", Value::Bool(false)),
+                                ("error", Value::string(err.code)),
+                                ("message", Value::string(&err.message)),
+                            ]),
+                        );
+                        mark_commit_phase1_failed(&mut verdict, err.code, &err.message);
+                    }
                     settle(
                         None,
                         &store_path,
@@ -1425,6 +1553,7 @@ fn verify_step(
         }
         None => {
             let mut verdict = harness::finish(stage, &request);
+            apply_commit_phase1(&root, commit_phase1_opts.as_ref(), &mut verdict)?;
             settle(
                 held,
                 store_path,
@@ -1440,6 +1569,79 @@ fn verify_step(
         crate::canon::insert(&mut reply, "timeout_note", Value::string(note));
     }
     Ok(reply)
+}
+
+fn apply_commit_phase1(
+    root: &Path,
+    opts: Option<&crate::commit_gate::CommitPhase1Options>,
+    verdict: &mut Value,
+) -> Result<(), Failure> {
+    let Some(c_opts) = opts else {
+        return Ok(());
+    };
+    if crate::canon::get(verdict, "success").and_then(crate::canon::as_bool) != Some(true) {
+        crate::canon::insert(
+            verdict,
+            "commit_phase1",
+            crate::canon::obj(vec![
+                ("ok", Value::Bool(false)),
+                ("skipped", Value::Bool(true)),
+                ("commit_executed", Value::Bool(false)),
+                ("error", Value::string("verification_failed")),
+                (
+                    "reason",
+                    Value::string("skipped commit_phase1 because verification failed"),
+                ),
+            ]),
+        );
+        return Ok(());
+    }
+    let gate = crate::commit_gate::verify_commit_phase1(root, c_opts)?;
+    let gate_ok = crate::canon::get(&gate, "ok").and_then(crate::canon::as_bool) == Some(true);
+    let gate_err = crate::canon::get(&gate, "error")
+        .and_then(crate::canon::as_str)
+        .unwrap_or("commit_phase1_failed")
+        .to_string();
+    let gate_detail = crate::canon::get(&gate, "message")
+        .or_else(|| crate::canon::get(&gate, "reason"))
+        .and_then(crate::canon::as_str)
+        .unwrap_or("Phase 1 commit gate failed")
+        .to_string();
+    crate::canon::insert(verdict, "commit_phase1", gate);
+    if !gate_ok {
+        mark_commit_phase1_failed(verdict, &gate_err, &gate_detail);
+    }
+    Ok(())
+}
+
+fn mark_commit_phase1_failed(verdict: &mut Value, err_code: &str, detail: &str) {
+    crate::canon::insert(verdict, "success", Value::Bool(false));
+    crate::canon::insert(verdict, "status", Value::string("failed"));
+    crate::canon::insert(verdict, "score", Value::Float(0.0));
+    if crate::canon::get(verdict, "verify_fix_status").is_some()
+        || crate::canon::get(verdict, "verify_fix").and_then(crate::canon::as_bool) == Some(true)
+    {
+        crate::canon::insert(
+            verdict,
+            "verify_fix_status",
+            Value::string("COMMIT_PHASE1_FAILED"),
+        );
+    }
+    crate::canon::insert(
+        verdict,
+        "summary",
+        Value::string(format!("FAIL commit_phase1 ({err_code}): {detail}")),
+    );
+    if let Some(Value::Array(rows)) = crate::canon::get_mut(verdict, "tool_ledger") {
+        rows.push(
+            crate::ledger::LedgerEntry::new(
+                "commit_phase1",
+                crate::ledger::LedgerStatus::Fail,
+                format!("{err_code}: {detail}"),
+            )
+            .value(),
+        );
+    }
 }
 
 /// The newest receipt with this key, as a reply, when it is an answer worth
@@ -1518,11 +1720,29 @@ fn stored_answer(
         "verify_fix_status",
         "pre_fix_phase",
         "post_fix_phase",
+        "schema_version",
+        "receipt_kind",
+        "host_checks",
+        "guest_summary_trusted_alone",
+        "host_oracle_failed",
+        "host_oracle_reasons",
+        "spec_lock_verified",
+        "spec_lock",
     ] {
         if let Some(v) = crate::canon::get(receipt, key) {
             crate::canon::insert(&mut reply, key, v.clone());
         }
     }
+    let cached_git_tree = text(receipt, "git_tree")
+        .filter(|t| crate::host_oracle::is_valid_git_oid(t))
+        .or_else(|| identity.tree.git_tree.clone());
+    let cached_commit = text(verification, "commit").or_else(|| identity.tree.commit.clone());
+    crate::host_oracle::stamp_v2_receipt_fields(
+        &mut reply,
+        passed,
+        cached_git_tree.as_deref(),
+        cached_commit.as_deref(),
+    );
     let evidence = crate::receipts::evidence(root, store_path, plan, step);
     crate::canon::insert(
         &mut reply,
@@ -1610,6 +1830,15 @@ fn settle(
     let ran = crate::canon::get(reply, "refused").is_none()
         && crate::canon::get(reply, "cancelled").and_then(crate::canon::as_bool) != Some(true)
         && crate::canon::get(reply, "copy").is_some();
+    let reply_passed =
+        crate::canon::get(reply, "success").and_then(crate::canon::as_bool) == Some(true);
+    if crate::canon::get(reply, "host_checks").is_some()
+        || crate::canon::get(reply, "verify_fix").and_then(crate::canon::as_bool) == Some(true)
+    {
+        let gt = identity.and_then(|i| i.tree.git_tree.as_deref());
+        let gc = identity.and_then(|i| i.tree.commit.as_deref());
+        crate::host_oracle::stamp_v2_receipt_fields(reply, reply_passed, gt, gc);
+    }
     let keep = identity.filter(|_| fresh && ran);
     if keep.is_none() && link.is_none() {
         return;
@@ -1617,7 +1846,21 @@ fn settle(
     let record = verification_record(reply, request, keep.and_then(|i| i.tree.commit.clone()));
     let work = |store: &mut Store, reply: &mut Value| {
         if let Some(identity) = keep {
+            let passed =
+                crate::canon::get(&record, "passed").and_then(crate::canon::as_bool) == Some(true);
             let mut receipt = crate::canon::obj(vec![
+                ("tool", Value::string("trammel")),
+                (
+                    "schema_version",
+                    Value::Int(crate::host_oracle::RECEIPT_SCHEMA_VERSION),
+                ),
+                ("role", Value::string("receipt")),
+                (
+                    "receipt_kind",
+                    Value::string(crate::host_oracle::RECEIPT_KIND_HOST_ORACLE),
+                ),
+                ("passed", Value::Bool(passed)),
+                ("guest_summary_trusted_alone", Value::Bool(false)),
                 ("key", Value::string(identity.key.clone())),
                 ("tree", Value::string(identity.tree.id.clone())),
                 ("label", Value::string(identity.tree.label.clone())),
@@ -1659,6 +1902,9 @@ fn settle(
                         .unwrap_or(Value::string("")),
                 ),
             ]);
+            if let Some(gt) = identity.tree.git_tree.as_deref() {
+                crate::canon::insert(&mut receipt, "git_tree", Value::string(gt));
+            }
             if crate::canon::get(reply, "timed_out").and_then(crate::canon::as_bool) == Some(true) {
                 crate::canon::insert(&mut receipt, "timed_out", Value::Bool(true));
             }
@@ -1680,13 +1926,16 @@ fn settle(
                 "verify_fix_status",
                 "pre_fix_phase",
                 "post_fix_phase",
+                "host_checks",
+                "host_oracle_failed",
+                "host_oracle_reasons",
+                "spec_lock_verified",
+                "spec_lock",
             ] {
                 if let Some(v) = crate::canon::get(reply, key) {
                     crate::canon::insert(&mut receipt, key, v.clone());
                 }
             }
-            let passed =
-                crate::canon::get(&record, "passed").and_then(crate::canon::as_bool) == Some(true);
             let description = format!(
                 "{} {} on {}",
                 if passed { "PASS" } else { "FAIL" },
@@ -1916,6 +2165,11 @@ fn find_receipt(args: &Value, fallback: &Path, store_path: &Path) -> Result<Valu
                 "test_count_error",
                 "verify_fix",
                 "verify_fix_status",
+                "schema_version",
+                "receipt_kind",
+                "host_checks",
+                "guest_summary_trusted_alone",
+                "spec_lock_verified",
             ] {
                 if let Some(v) = crate::canon::get(receipt, key) {
                     crate::canon::insert(&mut out, key, v.clone());
@@ -2094,7 +2348,8 @@ fn failure_excerpt(reply: &Value) -> String {
             let more = tests.len() - 1
                 + crate::canon::get(reply, "failed_tests_more")
                     .and_then(crate::canon::as_i64)
-                    .unwrap_or(0) as usize;
+                    .unwrap_or(0)
+                    .max(0) as usize;
             let tail = if more > 0 {
                 format!(" (+{more} more failed)")
             } else {
@@ -2246,7 +2501,7 @@ fn verify_plan(
     ]))
 }
 
-fn export_plan(args: &Value, store: Option<&mut Store>) -> Result<Value, Failure> {
+fn export_plan(args: &Value, root: &Path, store: Option<&mut Store>) -> Result<Value, Failure> {
     let id = required_i64(args, "plan_id")?;
     let Some(store) = store else {
         return Err(Failure::new(
@@ -2264,8 +2519,7 @@ fn export_plan(args: &Value, store: Option<&mut Store>) -> Result<Value, Failure
     })?;
     let doc = crate::export::from_plan(&plan);
     if let Some(path) = crate::canon::get(args, "path").and_then(crate::canon::as_str) {
-        std::fs::write(path, crate::canon::stable_pretty(&doc))
-            .map_err(|e| Failure::new("export", e.to_string(), "Check the path is writable"))?;
+        crate::export::write_confined_json(root, path, &doc)?;
     }
     Ok(doc)
 }
@@ -2457,13 +2711,26 @@ fn arg_path(args: &Value, key: &str) -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
-fn arg_root(args: &Value, cwd: &Path) -> PathBuf {
-    let raw = arg_path(args, "project_root").or_else(|| arg_path(args, "worktree_root"));
-    match raw {
-        Some(p) if p.is_absolute() => p,
-        Some(p) => cwd.join(p),
-        None => find_root(cwd),
+fn arg_root_checked(args: &Value, cwd: &Path) -> Result<PathBuf, Failure> {
+    for key in ["project_root", "worktree_root"] {
+        if let Some(val) = crate::canon::get(args, key).filter(|v| !matches!(v, Value::Null)) {
+            match crate::canon::as_str(val) {
+                Some(s) if !s.trim().is_empty() => {}
+                _ => {
+                    return Err(Failure::new(
+                        "bad_argument",
+                        format!("{key} must be a non-empty string path"),
+                        "Pass a concrete repository path or omit the parameter",
+                    ));
+                }
+            }
+        }
     }
+    let raw = arg_path(args, "project_root").or_else(|| arg_path(args, "worktree_root"));
+    let allow_home = crate::canon::get(args, "allow_home_root")
+        .and_then(crate::canon::as_bool)
+        .unwrap_or(false);
+    crate::compact_io::resolve_validated_root(raw.as_deref(), cwd, allow_home)
 }
 
 #[cfg(test)]

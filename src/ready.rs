@@ -7,24 +7,64 @@
 
 use crate::canon;
 use crate::json::Value;
+use crate::velum::health::HealthState;
 use std::path::Path;
 
-/// The one-line answer (C1 shape).
+/// The one-line answer (C1 shape) enriched with the shared 5-state `health`
+/// vocabulary (`UNINDEXED | INDEXING | READY_EMPTY | READY | ERROR`).
 pub fn report(root: &Path, store_dir: &Path, legacy: Option<&Path>) -> Value {
-    let answer = |ready: bool, state: &str, summary: String, fix: Option<String>| {
-        canon::obj(vec![
-            ("tool", Value::string("trammel")),
-            ("version", Value::string(crate::VERSION)),
-            ("ready", Value::Bool(ready)),
-            ("state", Value::string(state)),
-            ("summary", Value::string(summary)),
-            ("fix", fix.map(Value::String).unwrap_or(Value::Null)),
-        ])
-    };
+    report_checked(root, store_dir, legacy, false)
+}
+
+/// Print a `trammel ready` report as JSON or human text and return whether ready.
+pub fn print_report(answer: &Value, as_json: bool) -> bool {
+    if as_json {
+        println!("{}", canon::stable(answer));
+    } else {
+        let text = |k: &str| canon::get(answer, k).and_then(canon::as_str).unwrap_or("");
+        println!("{}", text("summary"));
+        let fix = text("fix");
+        if !fix.is_empty() {
+            println!("fix: {fix}");
+        }
+    }
+    canon::get(answer, "ready").and_then(canon::as_bool) == Some(true)
+}
+
+/// Readiness report enforcing `$HOME`/filesystem-root refusal unless
+/// `allow_home_root` is true.
+pub fn report_checked(
+    root: &Path,
+    store_dir: &Path,
+    legacy: Option<&Path>,
+    allow_home_root: bool,
+) -> Value {
+    let answer =
+        |ready: bool, state: &str, health: HealthState, summary: String, fix: Option<String>| {
+            canon::obj(vec![
+                ("tool", Value::string("trammel")),
+                ("version", Value::string(crate::VERSION)),
+                ("ready", Value::Bool(ready)),
+                ("state", Value::string(state)),
+                ("health", Value::string(health.as_str())),
+                ("project_root", Value::string(root.display().to_string())),
+                ("summary", Value::string(summary)),
+                ("fix", fix.map(Value::String).unwrap_or(Value::Null)),
+            ])
+        };
+    if let Err(err) = crate::velum::root::validate_root_path(root, allow_home_root) {
+        return answer(
+            false,
+            "error",
+            HealthState::Error,
+            err.to_string(),
+            Some("Pass --project-root <repo> (or --allow-home-root if intentional)".into()),
+        );
+    }
     let file = store_dir.join("store");
     if !file.is_file() {
         if let Some(db) = legacy {
-            return answer(false, "stale", format!("a Trammel 3.x database ({}) holds this project's plans; 4.x reads them after migrating", db.display()), Some(format!("trammel migrate --from {}", db.display())));
+            return answer(false, "stale", HealthState::Error, format!("a Trammel 3.x database ({}) holds this project's plans; 4.x reads them after migrating", db.display()), Some(format!("trammel migrate --from {}", db.display())));
         }
         let journal = store_dir.join("journal").is_file();
         let what = if journal {
@@ -35,6 +75,7 @@ pub fn report(root: &Path, store_dir: &Path, legacy: Option<&Path>) -> Value {
         return answer(
             true,
             "missing",
+            HealthState::ReadyEmpty,
             format!(
                 "{what}; the first plan or verify_step creates it at {}. Nothing to build",
                 short(root, store_dir)
@@ -48,17 +89,19 @@ pub fn report(root: &Path, store_dir: &Path, legacy: Option<&Path>) -> Value {
             return answer(
                 false,
                 "damaged",
+                HealthState::Error,
                 format!("the store at {} cannot be read: {err}", file.display()),
                 Some(format!("check the permissions of {}", file.display())),
             )
         }
     };
     let doc = match crate::json::parse(&text) {
-        Ok(doc) if canon::get(&doc, "schema_version").is_some() => doc,
+        Ok(doc) if crate::store::validate_store_doc(&doc).is_ok() => doc,
         _ => {
             return answer(
                 false,
                 "damaged",
+                HealthState::Error,
                 format!(
                     "the store at {} is not a Trammel store (it does not parse)",
                     file.display()
@@ -113,9 +156,15 @@ pub fn report(root: &Path, store_dir: &Path, legacy: Option<&Path>) -> Value {
             ))
         })
         .unwrap_or_default();
+    let health = if plan_count == 0 && receipts.is_empty() {
+        HealthState::ReadyEmpty
+    } else {
+        HealthState::Ready
+    };
     answer(
         true,
         "ready",
+        health,
         format!(
             "{plan_count} plan(s), {open} open; {} receipt(s){last}; store {}",
             receipts.len(),

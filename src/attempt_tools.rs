@@ -196,8 +196,30 @@ pub fn tool_rollback_step(args: &Value, root: &Path, store: &mut Store) -> Resul
         None
     };
 
-    let outcome: RollbackOutcome =
-        snapshot::apply_rollback(root, store.dir(), &open_snap, requested, dry_run)?;
+    let protect_user_hunks = canon::get(args, "protect_user_hunks")
+        .and_then(canon::as_bool)
+        .unwrap_or(false);
+    let mut expected_worker_hashes = std::collections::BTreeMap::new();
+    if let Some(Value::Object(pairs)) = canon::get(args, "expected_worker_hashes") {
+        for (k, v) in pairs {
+            if let Some(h) = canon::as_str(v) {
+                expected_worker_hashes.insert(crate::walk::norm_slash(k), h.to_string());
+            }
+        }
+    }
+    let rb_opts = snapshot::RollbackOptions {
+        protect_user_hunks,
+        expected_worker_hashes,
+    };
+
+    let outcome: RollbackOutcome = snapshot::apply_rollback_with_options(
+        root,
+        store.dir(),
+        &open_snap,
+        requested,
+        dry_run,
+        &rb_opts,
+    )?;
     if !dry_run {
         close_open_snapshots(store, plan_id, step_id, "rolled_back");
         store.add_note(
@@ -225,6 +247,18 @@ pub fn tool_rollback_step(args: &Value, root: &Path, store: &mut Store) -> Resul
             })
             .collect(),
     );
+    let user_hunk_conflicts = Value::Array(
+        outcome
+            .user_hunk_conflicts
+            .iter()
+            .map(|(p, why)| {
+                canon::obj(vec![
+                    ("path", Value::string(p.clone())),
+                    ("why", Value::string(why.clone())),
+                ])
+            })
+            .collect(),
+    );
     let mut reply = canon::obj(vec![
         ("rolled_back", Value::Bool(!dry_run)),
         ("dry_run", Value::Bool(dry_run)),
@@ -242,6 +276,11 @@ pub fn tool_rollback_step(args: &Value, root: &Path, store: &mut Store) -> Resul
         ),
         ("index_restored", str_array(&outcome.index_restored)),
         ("left_alone", left_alone),
+        (
+            "user_hunks_preserved",
+            str_array(&outcome.user_hunks_preserved),
+        ),
+        ("user_hunk_conflicts", user_hunk_conflicts),
     ]);
     if let Some(rec) = recorded {
         for key in [

@@ -42,11 +42,7 @@ impl Store {
             .open(&lock_path)
             .map_err(|e| e.to_string())?;
         lock.lock().map_err(|e| e.to_string())?;
-        let mut doc = read_snapshot(&dir.join("store"));
-        apply_journal(&dir.join("journal"), &mut doc);
-        if canon::get(&doc, "schema_version").is_none() {
-            doc = empty_doc();
-        }
+        let doc = load_store_doc(dir)?;
         Ok(Store {
             dir: dir.to_path_buf(),
             _lock: Some(lock),
@@ -80,8 +76,7 @@ impl Store {
             }
             Err(err) => return Err(err.to_string()),
         };
-        let mut doc = read_snapshot(&dir.join("store"));
-        apply_journal(&dir.join("journal"), &mut doc);
+        let doc = load_store_doc(dir)?;
         Ok(Store {
             dir: dir.to_path_buf(),
             _lock: lock,
@@ -670,6 +665,18 @@ impl Store {
                     if canon::get(row, "wave").is_none() {
                         canon::insert(row, "wave", wave);
                     }
+                }
+                if let Some(hp) = matched
+                    .iter()
+                    .find_map(|c| canon::get(c, "seam_handoff_path").cloned())
+                {
+                    canon::insert(row, "seam_handoff_path", hp);
+                }
+                if let Some(span) = matched
+                    .iter()
+                    .find_map(|c| canon::get(c, "seam_section_span").cloned())
+                {
+                    canon::insert(row, "seam_section_span", span);
                 }
                 canon::insert(row, "seam_refs", Value::Array(matched));
                 attached += 1;
@@ -1363,11 +1370,127 @@ fn empty_doc() -> Value {
     ])
 }
 
-fn read_snapshot(path: &Path) -> Value {
-    let Ok(text) = fs::read_to_string(path) else {
-        return empty_doc();
+const STORE_TABLES: &[&str] = &[
+    "plans",
+    "steps",
+    "notes",
+    "constraints",
+    "recipes",
+    "failures",
+    "usage_events",
+    "trajectories",
+    "attempts",
+    "seam_defects",
+];
+
+/// Validate that a parsed store document is a JSON object with an integer
+/// `schema_version` and JSON-array values for every present table key.
+pub(crate) fn validate_store_doc(doc: &Value) -> Result<(), String> {
+    let Value::Object(_) = doc else {
+        return Err("top-level store value is not a JSON object".into());
     };
-    json::parse(&text).unwrap_or_else(|_| empty_doc())
+    match canon::get(doc, "schema_version") {
+        Some(Value::Int(_)) => {}
+        Some(_) => return Err("schema_version must be an integer".into()),
+        None => return Err("missing schema_version".into()),
+    }
+    for table in STORE_TABLES {
+        if let Some(val) = canon::get(doc, table) {
+            if !matches!(val, Value::Array(_)) {
+                return Err(format!("table {table:?} must be a JSON array"));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn load_store_doc(dir: &Path) -> Result<Value, String> {
+    let store_path = dir.join("store");
+    let journal_path = dir.join("journal");
+    let mut doc: Option<Value> = None;
+    let mut store_corrupt: Option<String> = None;
+    if store_path.is_file() {
+        match fs::read_to_string(&store_path) {
+            Ok(text) => match json::parse(&text) {
+                Ok(parsed) => match validate_store_doc(&parsed) {
+                    Ok(()) => doc = Some(parsed),
+                    Err(why) => {
+                        store_corrupt = Some(format!(
+                            "corrupt store at {}: {why} (move or back up damaged store before writing)",
+                            store_path.display()
+                        ));
+                    }
+                },
+                Err(err) => {
+                    store_corrupt = Some(format!(
+                        "corrupt store at {}: {err:?} (move or back up damaged store before writing)",
+                        store_path.display()
+                    ));
+                }
+            },
+            Err(err) => {
+                return Err(format!(
+                    "unreadable store at {}: {err}",
+                    store_path.display()
+                ));
+            }
+        }
+    }
+    let mut journal_recovered = false;
+    let mut journal_corrupt: Option<String> = None;
+    if journal_path.is_file() {
+        match fs::read_to_string(&journal_path) {
+            Ok(text) => {
+                for (idx, line) in text.lines().enumerate() {
+                    let trimmed = line.trim();
+                    if trimmed.is_empty() {
+                        continue;
+                    }
+                    match json::parse(trimmed) {
+                        Ok(value) => match validate_store_doc(&value) {
+                            Ok(()) => {
+                                doc = Some(value);
+                                journal_recovered = true;
+                            }
+                            Err(why) => {
+                                journal_corrupt = Some(format!(
+                                    "corrupt journal at {} line {}: {why}",
+                                    journal_path.display(),
+                                    idx + 1
+                                ));
+                            }
+                        },
+                        Err(err) => {
+                            journal_corrupt = Some(format!(
+                                "corrupt journal at {} line {}: {err:?}",
+                                journal_path.display(),
+                                idx + 1
+                            ));
+                        }
+                    }
+                }
+            }
+            Err(err) => {
+                return Err(format!(
+                    "unreadable journal at {}: {err}",
+                    journal_path.display()
+                ));
+            }
+        }
+    }
+    if let Some(err) = store_corrupt {
+        if !journal_recovered {
+            return Err(err);
+        }
+    }
+    if let Some(err) = journal_corrupt {
+        if doc.is_none() {
+            return Err(format!(
+                "{err} (move or back up damaged journal before writing)"
+            ));
+        }
+    }
+    Ok(doc.unwrap_or_else(empty_doc))
 }
 
 fn write_snapshot(path: &Path, doc: &Value) -> Result<(), String> {
@@ -1377,19 +1500,6 @@ fn write_snapshot(path: &Path, doc: &Value) -> Result<(), String> {
         .map_err(|e| e.to_string())?;
     file.sync_all().map_err(|e| e.to_string())?;
     fs::rename(&tmp, path).map_err(|e| e.to_string())
-}
-
-fn apply_journal(path: &Path, doc: &mut Value) {
-    let Ok(text) = fs::read_to_string(path) else {
-        return;
-    };
-    for line in text.lines() {
-        if let Ok(value) = json::parse(line) {
-            if canon::get(&value, "schema_version").is_some() {
-                *doc = value;
-            }
-        }
-    }
 }
 
 fn recipe_strategy(row: &Value) -> Value {
