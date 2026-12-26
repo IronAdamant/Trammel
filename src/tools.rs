@@ -1658,23 +1658,24 @@ fn stored_answer(
             .and_then(crate::canon::as_str)
             .map(str::to_string)
     };
-    let row = store.receipts().into_iter().find(|row| {
-        let key_ok = crate::canon::get(row, "receipt")
+    let receipts = store.receipts();
+    let matching_key = |row: &&Value| {
+        crate::canon::get(row, "receipt")
             .and_then(|r| text(r, "key"))
             .as_deref()
-            == Some(identity.key.as_str());
-        if !key_ok {
-            return false;
-        }
-        match link {
-            Some((want_plan, want_step)) => {
-                crate::canon::get(row, "plan_id").and_then(crate::canon::as_i64) == Some(want_plan)
+            == Some(identity.key.as_str())
+    };
+    let row = link
+        .and_then(|(want_plan, want_step)| {
+            receipts.iter().copied().find(|row| {
+                matching_key(row)
+                    && crate::canon::get(row, "plan_id").and_then(crate::canon::as_i64)
+                        == Some(want_plan)
                     && crate::canon::get(row, "id").and_then(crate::canon::as_i64)
                         == Some(want_step)
-            }
-            None => true,
-        }
-    })?;
+            })
+        })
+        .or_else(|| receipts.into_iter().find(|row| matching_key(row)))?;
     let receipt = crate::canon::get(row, "receipt")?;
     if crate::canon::get(receipt, "timed_out").and_then(crate::canon::as_bool) == Some(true) {
         return None;
@@ -1973,11 +1974,7 @@ fn settle(
                             receipt_ref(plan, step, &identity.tree.label, at),
                         );
                         crate::canon::insert(reply, "receipt_id", Value::Int(step));
-                        crate::canon::insert(
-                            reply,
-                            "evidence",
-                            Value::string(evidence.clone()),
-                        );
+                        crate::canon::insert(reply, "evidence", Value::string(evidence.clone()));
                         if passed {
                             crate::canon::insert(
                                 reply,
