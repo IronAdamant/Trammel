@@ -1464,10 +1464,10 @@ fn verify_step(
         rerun || commit_phase1_opts.is_some() || request.host_oracle.needs_live_probe();
     if let (false, Some(identity)) = (bypass_cache, &identity) {
         let found = match held.as_deref_mut() {
-            Some(store) => stored_answer(store, identity, &request.root, store_path),
+            Some(store) => stored_answer(store, identity, &request.root, store_path, link),
             None if store_path.join("store").is_file() => Store::open_shared(store_path)
                 .ok()
-                .and_then(|store| stored_answer(&store, identity, &request.root, store_path)),
+                .and_then(|store| stored_answer(&store, identity, &request.root, store_path, link)),
             None => None,
         };
         if let Some(mut reply) = found {
@@ -1651,6 +1651,7 @@ fn stored_answer(
     identity: &Identity,
     root: &Path,
     store_path: &Path,
+    link: Option<(i64, i64)>,
 ) -> Option<Value> {
     let text = |v: &Value, k: &str| {
         crate::canon::get(v, k)
@@ -1658,10 +1659,21 @@ fn stored_answer(
             .map(str::to_string)
     };
     let row = store.receipts().into_iter().find(|row| {
-        crate::canon::get(row, "receipt")
+        let key_ok = crate::canon::get(row, "receipt")
             .and_then(|r| text(r, "key"))
             .as_deref()
-            == Some(identity.key.as_str())
+            == Some(identity.key.as_str());
+        if !key_ok {
+            return false;
+        }
+        match link {
+            Some((want_plan, want_step)) => {
+                crate::canon::get(row, "plan_id").and_then(crate::canon::as_i64) == Some(want_plan)
+                    && crate::canon::get(row, "id").and_then(crate::canon::as_i64)
+                        == Some(want_step)
+            }
+            None => true,
+        }
     })?;
     let receipt = crate::canon::get(row, "receipt")?;
     if crate::canon::get(receipt, "timed_out").and_then(crate::canon::as_bool) == Some(true) {
@@ -1945,6 +1957,59 @@ fn settle(
             let at = crate::canon::get(&record, "at")
                 .and_then(crate::canon::as_f64)
                 .unwrap_or(0.0);
+            if let Some((plan, step)) = link {
+                match store.record_verification_with_receipt(
+                    plan,
+                    step,
+                    record.clone(),
+                    Some(receipt),
+                ) {
+                    Some(status) => {
+                        let evidence =
+                            crate::receipts::evidence(&request.root, store_path, plan, step);
+                        crate::canon::insert(
+                            reply,
+                            "receipt",
+                            receipt_ref(plan, step, &identity.tree.label, at),
+                        );
+                        crate::canon::insert(reply, "receipt_id", Value::Int(step));
+                        crate::canon::insert(
+                            reply,
+                            "evidence",
+                            Value::string(evidence.clone()),
+                        );
+                        if passed {
+                            crate::canon::insert(
+                                reply,
+                                "verified_line",
+                                Value::string(crate::receipts::verified_line(
+                                    &identity.command,
+                                    &identity.tree.label,
+                                    crate::canon::get(reply, "test_counts"),
+                                    &evidence,
+                                )),
+                            );
+                        }
+                        crate::canon::insert(
+                            reply,
+                            "recorded",
+                            crate::canon::obj(vec![
+                                ("plan_id", Value::Int(plan)),
+                                ("step_id", Value::Int(step)),
+                                ("status", Value::string(status)),
+                            ]),
+                        );
+                    }
+                    None => crate::canon::insert(
+                        reply,
+                        "record_error",
+                        Value::string(format!(
+                            "step {step} of plan {plan} is gone; the outcome was not stored"
+                        )),
+                    ),
+                }
+                return;
+            }
             let (plan, step) = store.add_receipt(&description, receipt, record.clone());
             let evidence = crate::receipts::evidence(&request.root, store_path, plan, step);
             crate::canon::insert(

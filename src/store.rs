@@ -88,6 +88,9 @@ impl Store {
     /// Open an existing store with a shared lock, or return `Ok(None)` without
     /// creating `.trammel/` or any lockfile (read-side non-creation).
     pub fn open_existing_shared(dir: &Path) -> Result<Option<Store>, String> {
+        if dir.join("store").is_dir() || dir.join("journal").is_dir() {
+            return Err("trammel store path is a directory (EISDIR)".into());
+        }
         if !Self::exists(dir) {
             return Ok(None);
         }
@@ -805,6 +808,16 @@ impl Store {
         step_id: i64,
         record: Value,
     ) -> Option<String> {
+        self.record_verification_with_receipt(plan_id, step_id, record, None)
+    }
+
+    pub fn record_verification_with_receipt(
+        &mut self,
+        plan_id: i64,
+        step_id: i64,
+        record: Value,
+        receipt: Option<Value>,
+    ) -> Option<String> {
         let passed = canon::get(&record, "passed").and_then(canon::as_bool) == Some(true);
         let rows = self.table_mut("steps");
         let row = rows.iter_mut().find(|row| {
@@ -812,6 +825,10 @@ impl Store {
                 && canon::get(row, "plan_id").and_then(canon::as_i64) == Some(plan_id)
         })?;
         canon::insert(row, "verification", record);
+        if let Some(rcpt) = receipt {
+            canon::insert(row, "receipt", rcpt);
+            canon::insert(row, "receipt_at", Value::Float(now_secs()));
+        }
         let status = canon::get(row, "status")
             .and_then(canon::as_str)
             .unwrap_or("pending")
@@ -915,6 +932,7 @@ impl Store {
             ("claimed_by", Value::Null),
             ("claimed_at", Value::Null),
             ("receipt", receipt),
+            ("receipt_at", Value::Float(now_secs())),
             ("verification", verification),
         ]));
         let steps = self.table_mut("steps");
@@ -954,18 +972,32 @@ impl Store {
         (plan, sid)
     }
 
-    /// Receipts, newest first.
+    /// Receipts, newest first (covers both dedicated receipt plan and linked plan steps).
     pub fn receipts(&self) -> Vec<&Value> {
-        let Some(plan) = self.receipt_plan() else {
-            return Vec::new();
-        };
-        let mut out: Vec<&Value> = self
+        let receipt_plan = self.receipt_plan();
+        let mut out: Vec<(usize, f64, &Value)> = self
             .rows("steps")
             .into_iter()
-            .filter(|r| canon::get(r, "plan_id").and_then(canon::as_i64) == Some(plan))
+            .enumerate()
+            .filter(|(_, r)| {
+                canon::get(r, "receipt").is_some()
+                    || receipt_plan.is_some()
+                        && canon::get(r, "plan_id").and_then(canon::as_i64) == receipt_plan
+            })
+            .map(|(idx, r)| {
+                let at = canon::get(r, "receipt_at")
+                    .and_then(canon::as_f64)
+                    .or_else(|| {
+                        canon::get(r, "verification")
+                            .and_then(|v| canon::get(v, "at"))
+                            .and_then(canon::as_f64)
+                    })
+                    .unwrap_or(0.0);
+                (idx, at, r)
+            })
             .collect();
-        out.reverse();
-        out
+        out.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| b.0.cmp(&a.0)));
+        out.into_iter().map(|(_, _, r)| r).collect()
     }
 
     pub fn add_constraint(

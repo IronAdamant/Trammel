@@ -315,6 +315,27 @@ impl Workspace {
         purge_reparse_entries(&self.tree);
         let mut next = BTreeMap::new();
         let wanted: BTreeSet<&str> = files.iter().map(|s| s.as_str()).collect();
+        // Prune entries absent from `wanted` BEFORE copying files so case-only
+        // renames on macOS APFS / Windows NTFS (e.g. `src/Qux.rs` -> `src/qux.rs`)
+        // remove the old-case entry first instead of deleting the newly synced file.
+        for (stale, is_reparse) in list_tree(&self.tree) {
+            let path = self.tree.join(&stale);
+            if is_reparse {
+                remove_reparse_entry(&path);
+            } else if wanted.contains(stale.as_str()) {
+                continue;
+            } else {
+                let _ = fs::remove_file(&path);
+            }
+            // And the folders it leaves empty, so the tree looks like a checkout.
+            let mut dir = path.parent();
+            while let Some(d) = dir.filter(|d| *d != self.tree.as_path()) {
+                if fs::remove_dir(d).is_err() {
+                    break;
+                }
+                dir = d.parent();
+            }
+        }
         for rel in files {
             if has_symlink_component(&self.origin, rel) || has_symlink_component(&self.tree, rel) {
                 continue;
@@ -345,25 +366,6 @@ impl Workspace {
             }
             if let Some(dst) = stamp(&to) {
                 next.insert(rel.clone(), Entry { src, dst });
-            }
-        }
-        // Whatever the last run left behind that the source does not have.
-        for (stale, is_reparse) in list_tree(&self.tree) {
-            let path = self.tree.join(&stale);
-            if is_reparse {
-                remove_reparse_entry(&path);
-            } else if wanted.contains(stale.as_str()) {
-                continue;
-            } else {
-                let _ = fs::remove_file(&path);
-            }
-            // And the folders it leaves empty, so the tree looks like a checkout.
-            let mut dir = path.parent();
-            while let Some(d) = dir.filter(|d| *d != self.tree.as_path()) {
-                if fs::remove_dir(d).is_err() {
-                    break;
-                }
-                dir = d.parent();
             }
         }
         self.put = next
@@ -404,6 +406,12 @@ impl Workspace {
         if clean.is_empty() {
             return Err(format!(
                 "{rel}: edit paths must be relative to the project and stay inside it"
+            ));
+        }
+        if has_symlink_component(&self.origin, &clean) || has_symlink_component(&self.tree, &clean)
+        {
+            return Err(format!(
+                "{rel}: refuses writing through symlink/reparse path in project_root"
             ));
         }
         if let Some(parent) = dest.parent() {
